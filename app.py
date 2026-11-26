@@ -30,6 +30,9 @@ from kerykeion import (
 
 app = FastAPI(title="Astro Raw Data API (Hellenistic + Modern)")
 
+TROPICAL_YEAR_DAYS = 365.2422
+FIRDARIA_JULIAN_YEAR_DAYS = 365.25
+
 # 28 active points: 10 planets + Mean & True Nodes + Lilith + Chiron + Pholus + 4 asteroids + Fortune/Spirit + Vertex + 4 angles
 FULL_POINTS = [
     "Sun", "Moon", "Mercury", "Venus", "Mars",
@@ -73,9 +76,19 @@ HOUSE_ATTRS = [
 ]
 
 AXIS_NAMES = {"Ascendant", "Descendant", "Medium_Coeli", "Imum_Coeli"}
+TRUE_NODE_NAMES = {"True_North_Lunar_Node", "True_South_Lunar_Node"}
+MEAN_NODE_NAMES = {"Mean_North_Lunar_Node", "Mean_South_Lunar_Node"}
 CLASSICAL_7 = ("Sun", "Moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn")
 
+HSYS_LABEL = {
+    "P": "Placidus", "W": "Whole Sign", "O": "Porphyry",
+    "R": "Regiomontanus", "C": "Campanus", "E": "Equal",
+    "A": "Equal (Asc)", "V": "Vehlow", "B": "Alcabitius", "M": "Morinus",
+}
+
 SIGNS = ["Ari", "Tau", "Gem", "Can", "Leo", "Vir", "Lib", "Sco", "Sag", "Cap", "Aqu", "Pis"]
+ANGULAR_OFFSETS = (0, 3, 6, 9)  # 1st, 4th, 7th, 10th signs
+
 SIGN_FULL = {
     "Ari": "Aries", "Tau": "Taurus", "Gem": "Gemini", "Can": "Cancer",
     "Leo": "Leo", "Vir": "Virgo", "Lib": "Libra", "Sco": "Scorpio",
@@ -128,11 +141,16 @@ EGYPTIAN_TERMS = {
     "Pis": [("Venus", 12), ("Jupiter", 16), ("Mercury", 19), ("Mars", 28), ("Saturn", 30)],
 }
 CHALDEAN_ORDER = ["Mars", "Sun", "Venus", "Mercury", "Moon", "Saturn", "Jupiter"]
+
 ZR_YEARS = {
     "Ari": 15, "Tau": 8, "Gem": 20, "Can": 25,
     "Leo": 19, "Vir": 20, "Lib": 8, "Sco": 15,
     "Sag": 12, "Cap": 27, "Aqu": 30, "Pis": 12,
 }
+assert len(ZR_YEARS) == 12
+assert sum(ZR_YEARS.values()) == 211, "ZR cycle must sum to 211"
+assert ZR_YEARS["Cap"] == 27, "Capricorn must be 27, not 30"
+
 ECLIPSE_ASPECT_ANGLES = [
     ("conjunction", 0.0),
     ("sextile", 60.0),
@@ -140,6 +158,18 @@ ECLIPSE_ASPECT_ANGLES = [
     ("trine", 120.0),
     ("opposition", 180.0),
 ]
+
+
+def hsys_label(code: Optional[str]) -> str:
+    c = (code or "P").strip().upper()
+    return HSYS_LABEL.get(c, c)
+
+
+def validate_node_mode(node: str) -> str:
+    n = (node or "true").strip().lower()
+    if n not in ("true", "mean", "both"):
+        raise HTTPException(status_code=400, detail="Parameter 'node' must be 'true', 'mean', or 'both'.")
+    return n
 
 
 def validate_tz(tz: str) -> ZoneInfo:
@@ -169,16 +199,19 @@ def make_subj(
     hsys: str = "P",
 ):
     validate_tz(tz)
+    city_c = (city or "Custom").strip() or "Custom"
+    nation_c = (nation or "Custom").strip() or "Custom"
+    hsys_c = (hsys or "P").strip().upper()
     try:
         return AstrologicalSubjectFactory.from_birth_data(
             name, y, m, d, h, mn,
-            city=city,
-            nation=nation,
+            city=city_c,
+            nation=nation_c,
             lng=lng,
             lat=lat,
             tz_str=tz,
             online=False,
-            houses_system_identifier=hsys,
+            houses_system_identifier=hsys_c,
             active_points=FULL_POINTS,
             calculate_dignities=True,
         )
@@ -252,6 +285,16 @@ def get_placidus_cusps(subj, y: int, m: int, d: int, h: int, mn: int, lat: float
     return [getattr(p_subj, a).abs_pos for a in HOUSE_ATTRS]
 
 
+def should_keep_aspect(p1: str, p2: str, node: str = "true") -> bool:
+    if p1 in AXIS_NAMES and p2 in AXIS_NAMES:
+        return False
+    if node == "true" and (p1 in MEAN_NODE_NAMES or p2 in MEAN_NODE_NAMES):
+        return False
+    if node == "mean" and (p1 in TRUE_NODE_NAMES or p2 in TRUE_NODE_NAMES):
+        return False
+    return True
+
+
 def eval_classical_dignity(planet: str, abs_pos: float, is_diurnal: bool, sun_pos: float, asc_pos: float) -> dict:
     idx, sgn, deg = sign_and_deg(abs_pos)
     elem = SIGN_ELEMENTS[sgn]
@@ -287,8 +330,9 @@ def eval_classical_dignity(planet: str, abs_pos: float, is_diurnal: bool, sun_po
     if planet == fl:
         flags.append("fall")
         score -= 4
-    if not any(f in flags for f in ("domicile", "exaltation", "triplicity", "term", "face")):
-        flags.append("peregrine")
+
+    # "peregrine" only when planet has no real dignity or debility at all
+    dignity_label = "|".join(flags) if flags else "peregrine"
 
     if planet in ("Sun", "Jupiter", "Saturn"):
         planet_sect = "diurnal"
@@ -309,7 +353,7 @@ def eval_classical_dignity(planet: str, abs_pos: float, is_diurnal: bool, sun_po
     sect_trip_lord = trip[0] if is_diurnal else trip[1]
 
     return {
-        "dignity": "|".join(flags),
+        "dignity": dignity_label,
         "dignity_score": str(score),
         "domicile_lord": dom,
         "exaltation_lord": ex or "None",
@@ -380,6 +424,9 @@ def enrich_chart_element(
     subj,
     plac_cusps: list[float],
     include_full_traditional: bool = True,
+    hsys_code: Optional[str] = None,
+    force_city: Optional[str] = None,
+    force_nation: Optional[str] = None,
 ):
     is_day_val = getattr(subj, "is_diurnal", None)
     asc = subj.ascendant.abs_pos
@@ -387,6 +434,18 @@ def enrich_chart_element(
     sun_pos = subj.sun.abs_pos
     por_cusps = porphyry_cusps(asc, mc)
     ws_cusps = whole_sign_cusps(asc)
+
+    bd_el = chart_el.find("birth_data")
+    if bd_el is not None:
+        if force_city:
+            bd_el.set("city", force_city)
+        if force_nation:
+            bd_el.set("nation", force_nation)
+
+    cfg_el = chart_el.find("config")
+    if cfg_el is not None:
+        code = hsys_code or getattr(subj, "houses_system_identifier", None) or "P"
+        cfg_el.set("house_system", hsys_label(code))
 
     if is_day_val is not None:
         is_day = bool(is_day_val)
@@ -451,63 +510,125 @@ def enrich_chart_element(
             chart_el.append(lots_el)
 
 
+def filter_xml_aspects(root: ET.Element, node: str = "true"):
+    asp_el = root.find("aspects")
+    if asp_el is None:
+        return
+    kept = []
+    for a in list(asp_el.findall("aspect")):
+        p1 = a.get("p1", "")
+        p2 = a.get("p2", "")
+        if should_keep_aspect(p1, p2, node=node):
+            kept.append(a)
+        else:
+            asp_el.remove(a)
+    asp_el.set("count", str(len(kept)))
+
+
 def enrich_xml(
     xml_str: str,
-    subjects_with_cusps: list[tuple],
+    subjects_with_meta: list[dict],
     include_full_traditional: bool = True,
+    node: str = "true",
 ) -> str:
     root = ET.fromstring(xml_str)
     if root.tag == "chart":
-        subj, plac = subjects_with_cusps[0]
-        enrich_chart_element(root, subj, plac, include_full_traditional=include_full_traditional)
+        m = subjects_with_meta[0]
+        enrich_chart_element(
+            root, m["subj"], m["plac"],
+            include_full_traditional=include_full_traditional,
+            hsys_code=m.get("hsys"),
+            force_city=m.get("city"),
+            force_nation=m.get("nation"),
+        )
     else:
         charts = root.findall("chart")
         for idx, chart_el in enumerate(charts):
-            if idx < len(subjects_with_cusps):
-                subj, plac = subjects_with_cusps[idx]
-                enrich_chart_element(chart_el, subj, plac, include_full_traditional=include_full_traditional)
+            if idx < len(subjects_with_meta):
+                m = subjects_with_meta[idx]
+                enrich_chart_element(
+                    chart_el, m["subj"], m["plac"],
+                    include_full_traditional=include_full_traditional,
+                    hsys_code=m.get("hsys"),
+                    force_city=m.get("city"),
+                    force_nation=m.get("nation"),
+                )
+        filter_xml_aspects(root, node=node)
     ET.indent(root, space="  ")
     return ET.tostring(root, encoding="unicode")
 
 
-def format_any_aspects(aspects, title: str = "ASPECTS") -> str:
-    if not aspects:
-        return f"=== {title} ===\nNone"
+def extract_aspect_tuple(a) -> tuple[str, str, str, float, str]:
+    p1 = getattr(a, "p1_name", None) or getattr(a, "progressed_point", None) or getattr(a, "directed_point", "?")
+    p2 = getattr(a, "p2_name", None) or getattr(a, "natal_point", "?")
+    asp = getattr(a, "aspect", "?")
+    orb = getattr(a, "orbit", None)
+    if orb is None:
+        orb = getattr(a, "orb", 0.0)
+    mv = getattr(a, "aspect_movement", "")
+    return str(p1), str(p2), str(asp), float(orb), str(mv)
+
+
+def format_any_aspects(
+    aspects,
+    title: str = "ASPECTS",
+    node: str = "true",
+    overlap_keys: Optional[set[tuple[str, str, str]]] = None,
+) -> str:
     lines = [f"=== {title} ==="]
-    for a in aspects:
-        p1 = getattr(a, "p1_name", None) or getattr(a, "progressed_point", None) or getattr(a, "directed_point", "?")
-        p2 = getattr(a, "p2_name", None) or getattr(a, "natal_point", "?")
-        asp = getattr(a, "aspect", "?")
-        orb = getattr(a, "orbit", None)
-        if orb is None:
-            orb = getattr(a, "orb", 0.0)
-        mv = getattr(a, "aspect_movement", "")
+    count = 0
+    for a in aspects or []:
+        p1, p2, asp, orb, mv = extract_aspect_tuple(a)
+        if not should_keep_aspect(p1, p2, node=node):
+            continue
         mv_s = f", {mv}" if mv else ""
-        lines.append(f"{p1} {asp} {p2} (orb {float(orb):.2f}°{mv_s})")
+        ov_s = " [also_in_progression]" if (overlap_keys and (p1, p2, asp.lower()) in overlap_keys) else ""
+        lines.append(f"{p1} {asp} {p2} (orb {orb:.2f}°{mv_s}){ov_s}")
+        count += 1
+    if count == 0:
+        lines.append("None")
     return "\n".join(lines)
 
 
-def zr_valens_360(start_sign: str, lot_deg: float, birth_dt: datetime, target_dt: datetime, fortune_sign: str) -> str:
+def is_peak_sign(sign: str, fortune_sign: str) -> bool:
+    return (SIGNS.index(sign) - SIGNS.index(fortune_sign)) % 12 in ANGULAR_OFFSETS
+
+
+def fmt_zr_period(
+    sign: str, years: Optional[int], start: str, end: str, fortune_sign: str, lb: bool = False
+) -> str:
+    tags = []
+    if is_peak_sign(sign, fortune_sign):
+        tags.append("[PEAK]")
+    if lb:
+        tags.append("[LB]")
+    tail = (" " + " ".join(tags)) if tags else ""
+    dur_part = f"{years}y:" if years is not None else ""
+    return f"{sign}({dur_part}{start}..{end}){tail}"
+
+
+def zr_valens_360(
+    start_sign: str, lot_deg: float, birth_dt: datetime, target_dt: datetime,
+    fortune_sign: str, l1_limit: int = 0,
+) -> str:
     start_idx = SIGNS.index(start_sign)
-    fort_idx = SIGNS.index(fortune_sign)
     target_d = max(0.0, (target_dt - birth_dt).total_seconds() / 86400.0)
     limit_d = max(110.0 * 360.0, target_d + 3600.0)
 
     l1s = []
     cur_days = 0.0
     idx = start_idx
-    while cur_days < limit_d:
+    while len(l1s) < 12 or cur_days < limit_d:
         sgn = SIGNS[idx % 12]
         yrs = ZR_YEARS[sgn]
         dur_days = yrs * 360.0
         s_dt = birth_dt + timedelta(days=cur_days)
         e_dt = birth_dt + timedelta(days=cur_days + dur_days)
-        ang = ((idx % 12) - fort_idx) % 12 + 1
         l1s.append({
             "level": 1, "sign": sgn, "years": yrs,
             "start": s_dt.strftime("%Y-%m-%d"), "end": e_dt.strftime("%Y-%m-%d"),
             "start_d": cur_days, "end_d": cur_days + dur_days,
-            "is_peak": ang in (1, 4, 7, 10), "is_lb": False,
+            "is_lb": False,
         })
         cur_days += dur_days
         idx += 1
@@ -531,12 +652,11 @@ def zr_valens_360(start_sign: str, lot_deg: float, birth_dt: datetime, target_dt
             dur = min(ZR_YEARS[sgn] * unit_days, p_end_d - d)
             s_dt = birth_dt + timedelta(days=d)
             e_dt = birth_dt + timedelta(days=d + dur)
-            ang = ((cur_i % 12) - fort_idx) % 12 + 1
             subs.append({
-                "level": level, "sign": sgn,
+                "level": level, "sign": sgn, "years": None,
                 "start": s_dt.strftime("%Y-%m-%d"), "end": e_dt.strftime("%Y-%m-%d"),
                 "start_d": d, "end_d": d + dur,
-                "is_peak": ang in (1, 4, 7, 10), "is_lb": is_lb,
+                "is_lb": is_lb,
             })
             d += dur
             cur_i += 1
@@ -551,20 +671,25 @@ def zr_valens_360(start_sign: str, lot_deg: float, birth_dt: datetime, target_dt
     l4s = build_sub(a3["start_d"], a3["end_d"], a3["sign"], 4)
     a4 = next(x for x in l4s if x["start_d"] <= target_d < x["end_d"])
 
-    def tag(p):
-        t = f"{p['sign']} ({p['start']}..{p['end']})"
-        if p["is_peak"]:
-            t += " [PEAK]"
-        if p["is_lb"]:
-            t += " [LB]"
-        return t
-
+    l1_out = l1s if l1_limit <= 0 else l1s[:l1_limit]
     lines = [
-        f"Start: {SIGN_FULL[start_sign]} {lot_deg % 30.0:.2f}° (abs {lot_deg:.2f}°) | convention=360-day year, Cap=27y, LB after 211 units (once per level)",
-        "Active chain: " + " -> ".join(f"L{p['level']} {tag(p)}" for p in (a1, a2, a3, a4)),
-        "L1 periods: " + ", ".join(f"{x['sign']}({x['years']}y:{x['start']}..{x['end']})" for x in l1s[:7]),
-        "L2 in active L1: " + ", ".join(tag(x) for x in l2s),
-        "L3 in active L2: " + ", ".join(tag(x) for x in l3s),
+        f"Start: {SIGN_FULL[start_sign]} {lot_deg % 30.0:.2f}° (abs {lot_deg:.2f}°) | Fortune sign={SIGN_FULL[fortune_sign]} | convention=360-day year, Cap=27y, LB after 211 units (once per level)",
+        "Active chain: " + " -> ".join(
+            f"L{p['level']} {fmt_zr_period(p['sign'], p['years'], p['start'], p['end'], fortune_sign, p['is_lb'])}"
+            for p in (a1, a2, a3, a4)
+        ),
+        "L1 periods: " + ", ".join(
+            fmt_zr_period(x["sign"], x["years"], x["start"], x["end"], fortune_sign, x["is_lb"])
+            for x in l1_out
+        ),
+        "L2 in active L1: " + ", ".join(
+            fmt_zr_period(x["sign"], None, x["start"], x["end"], fortune_sign, x["is_lb"])
+            for x in l2s
+        ),
+        "L3 in active L2: " + ", ".join(
+            fmt_zr_period(x["sign"], None, x["start"], x["end"], fortune_sign, x["is_lb"])
+            for x in l3s
+        ),
     ]
     return "\n".join(lines)
 
@@ -589,10 +714,19 @@ def run_firdaria(natal_s, target_date: str) -> str:
         rep = ReportGenerator(fird).generate_report()
     except Exception:
         rep = fird.model_dump_json(indent=2)
-    return f"Target date: {target_date} | Sect: {'day' if natal_s.is_diurnal else 'night'}\n" + rep
+    sect = "day" if natal_s.is_diurnal else "night"
+    hdr = (
+        f"Target date: {target_date} | Sect: {sect} | "
+        f"convention=1 year = {FIRDARIA_JULIAN_YEAR_DAYS:.2f} days (Julian year); "
+        f"node periods 3y/2y after Mars (undivided)"
+    )
+    return hdr + "\n" + rep
 
 
-def run_zr(natal_s, y: int, m: int, d: int, target_dt: datetime, target_date: str, lot: str = "both") -> str:
+def run_zr(
+    natal_s, y: int, m: int, d: int, target_dt: datetime, target_date: str,
+    lot: str = "both", l1_limit: int = 0,
+) -> str:
     birth_dt = datetime(y, m, d)
     fort_pos = natal_s.pars_fortunae.abs_pos
     spir_pos = natal_s.pars_spiritus.abs_pos
@@ -607,13 +741,11 @@ def run_zr(natal_s, y: int, m: int, d: int, target_dt: datetime, target_date: st
         s_sgn = fort_sgn if l_name == "fortune" else spir_sgn
         s_deg = fort_pos if l_name == "fortune" else spir_pos
         sections.append(f"--- VALENS 360-DAY ZR ({l_name.upper()}) ---")
-        sections.append(zr_valens_360(s_sgn, s_deg, birth_dt, target_dt, fort_sgn))
+        sections.append(zr_valens_360(s_sgn, s_deg, birth_dt, target_dt, fort_sgn, l1_limit=l1_limit))
         try:
             kzr = ZodiacalReleasingFactory.from_subject(natal_s, lot=l_name, levels=3, target_date=target_date)
             path = " -> ".join(
-                f"L{p.level} {p.sign} ({p.start}..{p.end})"
-                + (" [PEAK]" if p.is_angular else "")
-                + (" [LB]" if p.is_loosing_the_bond else "")
+                f"L{p.level} {fmt_zr_period(p.sign, None, p.start, p.end, fort_sgn, p.is_loosing_the_bond)}"
                 for p in kzr.current_path
             )
             sections.append(f"--- KERYKEION NATIVE ZR ({l_name.upper()}) ---\nCurrent L1-L3: {path}")
@@ -622,47 +754,81 @@ def run_zr(natal_s, y: int, m: int, d: int, target_dt: datetime, target_date: st
     return "\n\n".join(sections)
 
 
-def run_progressions(natal_s, target_date: str) -> str:
+def compute_progressions_bundle(natal_s, target_date: str):
     iso_utc = f"{target_date}T12:00:00Z"
-    sp = SecondaryProgressionFactory.compute_full(natal_s, target_iso_utc_datetime=iso_utc)
+    return SecondaryProgressionFactory.compute_full(natal_s, target_iso_utc_datetime=iso_utc)
+
+
+def run_progressions(natal_s, target_date: str, node: str = "true", sp=None) -> str:
+    sp = sp or compute_progressions_bundle(natal_s, target_date)
     prog_s = sp.progressed_subject
     plac = [getattr(prog_s, a).abs_pos for a in HOUSE_ATTRS]
-    xml_out = enrich_xml(to_context(prog_s), [(prog_s, plac)], include_full_traditional=False)
-    asp_txt = format_any_aspects(sp.progressed_to_natal_aspects, "PROGRESSED-TO-NATAL ASPECTS")
+    xml_out = enrich_xml(
+        to_context(prog_s),
+        [{"subj": prog_s, "plac": plac, "hsys": getattr(prog_s, "houses_system_identifier", "P")}],
+        include_full_traditional=False,
+        node=node,
+    )
+    asp_txt = format_any_aspects(sp.progressed_to_natal_aspects, "PROGRESSED-TO-NATAL ASPECTS", node=node)
     ing = [f"{p.name}: {p.natal_sign} -> {p.progressed_sign}" for p in getattr(sp, "progressed_points", []) if getattr(p, "sign_changed", False)]
     ing_txt = "Sign changes: " + (", ".join(ing) if ing else "None")
     return xml_out + "\n\n" + ing_txt + "\n\n" + asp_txt
 
 
-def run_solar_arc(natal_s, target_date: str) -> str:
+def run_solar_arc(natal_s, target_date: str, node: str = "true", sp=None) -> str:
     iso_utc = f"{target_date}T12:00:00Z"
     sa = SolarArcFactory.compute(natal_s, target_iso_utc_datetime=iso_utc)
-    lines = [f"Target date: {target_date} | Solar Arc: {sa.solar_arc:.4f}°"]
+    if sp is None:
+        sp = compute_progressions_bundle(natal_s, target_date)
+    prog_keys = set()
+    for a in getattr(sp, "progressed_to_natal_aspects", []) or []:
+        p1, p2, asp, _, _ = extract_aspect_tuple(a)
+        if should_keep_aspect(p1, p2, node=node):
+            prog_keys.add((p1, p2, asp.lower()))
+
+    lines = [f"Target date: {target_date} | Solar Arc: {sa.solar_arc:.4f}° (overlapping aspects tagged [also_in_progression])"]
     for dp in sa.directed_points:
-        sc = " [SIGN CHANGE]" if dp.sign_changed else ""
-        lines.append(f"  {dp.name}: {dp.natal_sign} -> {dp.directed_sign} {dp.directed_position:.2f}° (abs {dp.directed_abs_pos:.2f}°){sc}")
+        dname = getattr(dp, "name", None) or getattr(dp, "point", "?")
+        sc = " [SIGN CHANGE]" if getattr(dp, "sign_changed", False) else ""
+        nsgn = getattr(dp, "natal_sign", "-")
+        dsgn = getattr(dp, "directed_sign", "-")
+        dpos = float(getattr(dp, "directed_position", 0.0))
+        dabs = float(getattr(dp, "directed_abs_pos", 0.0))
+        lines.append(f"  {dname}: {nsgn} -> {dsgn} {dpos:.2f}° (abs {dabs:.2f}°){sc}")
     lines.append("")
-    lines.append(format_any_aspects(sa.directed_to_natal_aspects, "DIRECTED-TO-NATAL ASPECTS"))
+    lines.append(format_any_aspects(sa.directed_to_natal_aspects, "DIRECTED-TO-NATAL ASPECTS", node=node, overlap_keys=prog_keys))
     return "\n".join(lines)
 
 
-def run_directions(natal_s, approx_age: float, rate_key: str = "ptolemy", include_converse: bool = True) -> str:
+def run_directions(
+    natal_s, birth_local: datetime, approx_age: float,
+    rate_key: str = "ptolemy", include_converse: bool = True, node: str = "true",
+) -> str:
     if rate_key not in ("ptolemy", "naibod"):
         raise HTTPException(status_code=400, detail="rate_key must be 'ptolemy' or 'naibod'.")
     pds = PrimaryDirectionsFactory.compute(
         natal_s, max_years=max(60.0, approx_age + 10.0), rate_key=rate_key
     )
-    direct = [x for x in pds if not x.is_converse and (approx_age - 3.0) <= x.direction_years <= (approx_age + 5.0)]
-    converse = [x for x in pds if x.is_converse and (approx_age - 3.0) <= x.direction_years <= (approx_age + 5.0)]
-    lines = [f"Method: Placidus Semi-Arc | rate_key={rate_key} | window around age {approx_age:.1f} (-3y..+5y)"]
+
+    def keep_pd(x):
+        return should_keep_aspect(str(x.promissor), str(x.significator), node=node)
+
+    direct = [x for x in pds if not x.is_converse and (approx_age - 3.0) <= x.direction_years <= (approx_age + 5.0) and keep_pd(x)]
+    converse = [x for x in pds if x.is_converse and (approx_age - 3.0) <= x.direction_years <= (approx_age + 5.0) and keep_pd(x)]
+
+    def fmt_pd(x):
+        dt_iso = (birth_local + timedelta(days=x.direction_years * TROPICAL_YEAR_DAYS)).strftime("%Y-%m-%d")
+        return f"  age {x.direction_years:.2f}y (arc {x.arc:.2f}°) -> {dt_iso}: {x.promissor} {x.aspect} {x.significator}"
+
+    lines = [f"Method: Placidus Semi-Arc | rate_key={rate_key} (1y={TROPICAL_YEAR_DAYS}d) | window around age {approx_age:.1f} (-3y..+5y)"]
     lines.append("-- DIRECT --")
-    lines.extend(f"  age {x.direction_years:.2f}y (arc {x.arc:.2f}°): {x.promissor} {x.aspect} {x.significator}" for x in direct[:40])
-    if len(direct) == 0:
+    lines.extend(fmt_pd(x) for x in direct[:40])
+    if not direct:
         lines.append("  None in window")
     if include_converse:
         lines.append("-- CONVERSE (complement arc approximation) --")
-        lines.extend(f"  age {x.direction_years:.2f}y (arc {x.arc:.2f}°): {x.promissor} {x.aspect} {x.significator}" for x in converse[:40])
-        if len(converse) == 0:
+        lines.extend(fmt_pd(x) for x in converse[:40])
+        if not converse:
             lines.append("  None in window")
     return "\n".join(lines)
 
@@ -675,14 +841,23 @@ def health():
 @app.get("/natal", response_class=PlainTextResponse)
 def natal(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
-    city: str = "Custom", nation: str = "Custom", hsys: str = "P",
+    city: str = "Custom", nation: str = "Custom", hsys: str = "P", node: str = "true",
 ):
-    subj = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, city=city, nation=nation, hsys=hsys)
+    node_c = validate_node_mode(node)
+    city_c = (city or "Custom").strip() or "Custom"
+    nation_c = (nation or "Custom").strip() or "Custom"
+    hsys_c = (hsys or "P").strip().upper()
+    subj = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, city=city_c, nation=nation_c, hsys=hsys_c)
     plac_cusps = get_placidus_cusps(subj, y, m, d, h, mn, lat, lng, tz)
     chart = ChartDataFactory.create_natal_chart_data(
         subj, active_points=FULL_POINTS, active_aspects=FULL_ASPECTS
     )
-    return enrich_xml(to_context(chart), [(subj, plac_cusps)], include_full_traditional=True)
+    return enrich_xml(
+        to_context(chart),
+        [{"subj": subj, "plac": plac_cusps, "hsys": hsys_c, "city": city_c, "nation": nation_c}],
+        include_full_traditional=True,
+        node=node_c,
+    )
 
 
 @app.get("/transit", response_class=PlainTextResponse)
@@ -690,8 +865,11 @@ def transit(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
     ty: Optional[int] = None, tm: Optional[int] = None, td: Optional[int] = None,
     th: Optional[int] = None, tmn: Optional[int] = None,
-    city: str = "Custom", nation: str = "Custom",
+    city: str = "Custom", nation: str = "Custom", node: str = "true",
 ):
+    node_c = validate_node_mode(node)
+    city_c = (city or "Custom").strip() or "Custom"
+    nation_c = (nation or "Custom").strip() or "Custom"
     tz_info = validate_tz(tz)
     now = datetime.now(tz_info)
     ty = ty if ty is not None else now.year
@@ -700,23 +878,32 @@ def transit(
     th = th if th is not None else now.hour
     tmn = tmn if tmn is not None else now.minute
 
-    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, city=city, nation=nation)
-    trans_s = make_subj("Transit", ty, tm, td, th, tmn, lat, lng, tz, city=city, nation=nation)
+    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, city=city_c, nation=nation_c)
+    trans_s = make_subj("Transit", ty, tm, td, th, tmn, lat, lng, tz, city=city_c, nation=nation_c)
     plac_n = [getattr(natal_s, a).abs_pos for a in HOUSE_ATTRS]
     plac_t = [getattr(trans_s, a).abs_pos for a in HOUSE_ATTRS]
 
     chart = ChartDataFactory.create_transit_chart_data(
         natal_s, trans_s, active_points=FULL_POINTS, active_aspects=TRANSIT_ASPECTS
     )
-    return enrich_xml(to_context(chart), [(natal_s, plac_n), (trans_s, plac_t)], include_full_traditional=False)
+    return enrich_xml(
+        to_context(chart),
+        [
+            {"subj": natal_s, "plac": plac_n, "hsys": "P", "city": city_c, "nation": nation_c},
+            {"subj": trans_s, "plac": plac_t, "hsys": "P", "city": city_c, "nation": nation_c},
+        ],
+        include_full_traditional=False,
+        node=node_c,
+    )
 
 
 @app.get("/transit-range", response_class=PlainTextResponse)
 def transit_range(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
-    sy: int, sm: int, sd: int, ey: int, em: int, ed: int,
+    sy: int, sm: int, sd: int, ey: int, em: int, ed: int, node: str = "true",
 ):
     validate_tz(tz)
+    node_c = validate_node_mode(node)
     try:
         start_dt = datetime(sy, sm, sd)
         end_dt = datetime(ey, em, ed)
@@ -742,12 +929,13 @@ def transit_range(
     )
     res = factory.get_transit_events(refine_exact_moments=True)
 
-    lines = [f"=== EXACT TRANSIT EVENTS ({sy:04d}-{sm:02d}-{sd:02d} .. {ey:04d}-{em:02d}-{ed:02d}, tz={tz}) ==="]
+    lines = [f"=== EXACT TRANSIT EVENTS ({sy:04d}-{sm:02d}-{sd:02d} .. {ey:04d}-{em:02d}-{ed:02d}, tz={tz}, node={node_c}) ==="]
     for ev in res.events:
-        lines.append(
-            f"{ev.p1_name} {ev.aspect} {ev.p2_name} | exact={ev.exact_moment} | "
-            f"min_orb={ev.min_orb:.3f}° | window={ev.applying_start}..{ev.separating_end}"
-        )
+        if should_keep_aspect(ev.p1_name, ev.p2_name, node=node_c):
+            lines.append(
+                f"{ev.p1_name} {ev.aspect} {ev.p2_name} | exact={ev.exact_moment} | "
+                f"min_orb={ev.min_orb:.3f}° | window={ev.applying_start}..{ev.separating_end}"
+            )
     return "\n".join(lines) if len(lines) > 1 else "No transit events in range."
 
 
@@ -775,66 +963,79 @@ def timing_firdaria(
 @app.get("/timing/zr", response_class=PlainTextResponse)
 def timing_zr(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
-    target_date: Optional[str] = None, lot: str = "both",
+    target_date: Optional[str] = None, lot: str = "both", l1_limit: int = 0,
 ):
     tz_info = validate_tz(tz)
     t_str, t_dt = resolve_target_date(target_date, tz_info)
     natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz)
-    return run_zr(natal_s, y, m, d, t_dt, t_str, lot=lot)
+    return run_zr(natal_s, y, m, d, t_dt, t_str, lot=lot, l1_limit=l1_limit)
 
 
 @app.get("/timing/progressions", response_class=PlainTextResponse)
 def timing_progressions(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
-    target_date: Optional[str] = None,
+    target_date: Optional[str] = None, node: str = "true",
 ):
     tz_info = validate_tz(tz)
+    node_c = validate_node_mode(node)
     t_str, _ = resolve_target_date(target_date, tz_info)
     natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz)
-    return run_progressions(natal_s, t_str)
+    return run_progressions(natal_s, t_str, node=node_c)
 
 
 @app.get("/timing/solar-arc", response_class=PlainTextResponse)
 def timing_solar_arc(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
-    target_date: Optional[str] = None,
+    target_date: Optional[str] = None, node: str = "true",
 ):
     tz_info = validate_tz(tz)
+    node_c = validate_node_mode(node)
     t_str, _ = resolve_target_date(target_date, tz_info)
     natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz)
-    return run_solar_arc(natal_s, t_str)
+    return run_solar_arc(natal_s, t_str, node=node_c)
 
 
 @app.get("/timing/directions", response_class=PlainTextResponse)
 def timing_directions(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
-    target_date: Optional[str] = None, rate_key: str = "ptolemy", include_converse: bool = True,
+    target_date: Optional[str] = None, rate_key: str = "ptolemy",
+    include_converse: bool = True, node: str = "true",
 ):
     tz_info = validate_tz(tz)
+    node_c = validate_node_mode(node)
     _, t_dt = resolve_target_date(target_date, tz_info)
-    approx_age = max(0.0, (t_dt - datetime(y, m, d)).days / 365.2425)
+    birth_local = datetime(y, m, d, h, mn)
+    approx_age = max(0.0, (t_dt - datetime(y, m, d)).days / TROPICAL_YEAR_DAYS)
     natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz)
-    return run_directions(natal_s, approx_age, rate_key=rate_key, include_converse=include_converse)
+    return run_directions(natal_s, birth_local, approx_age, rate_key=rate_key, include_converse=include_converse, node=node_c)
 
 
 @app.get("/timing", response_class=PlainTextResponse)
 def timing(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
-    target_date: Optional[str] = None,
+    target_date: Optional[str] = None, l1_limit: int = 0, node: str = "true",
 ):
     tz_info = validate_tz(tz)
+    node_c = validate_node_mode(node)
     t_str, t_dt = resolve_target_date(target_date, tz_info)
-    approx_age = max(0.0, (t_dt - datetime(y, m, d)).days / 365.2425)
+    birth_local = datetime(y, m, d, h, mn)
+    approx_age = max(0.0, (t_dt - datetime(y, m, d)).days / TROPICAL_YEAR_DAYS)
     natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz)
+
+    sp_cached = None
+    try:
+        sp_cached = compute_progressions_bundle(natal_s, t_str)
+    except Exception:
+        sp_cached = None
 
     blocks = []
     for title, fn in [
         ("ANNUAL PROFECTIONS (WHOLE SIGN)", lambda: run_profections(y, m, d, h, mn, lat, lng, tz, t_str)),
         ("FIRDARIA", lambda: run_firdaria(natal_s, t_str)),
-        ("ZODIACAL RELEASING", lambda: run_zr(natal_s, y, m, d, t_dt, t_str, lot="both")),
-        ("SECONDARY PROGRESSIONS", lambda: run_progressions(natal_s, t_str)),
-        ("SOLAR ARC", lambda: run_solar_arc(natal_s, t_str)),
-        ("PRIMARY DIRECTIONS", lambda: run_directions(natal_s, approx_age)),
+        ("ZODIACAL RELEASING", lambda: run_zr(natal_s, y, m, d, t_dt, t_str, lot="both", l1_limit=l1_limit)),
+        ("SECONDARY PROGRESSIONS", lambda: run_progressions(natal_s, t_str, node=node_c, sp=sp_cached)),
+        ("SOLAR ARC", lambda: run_solar_arc(natal_s, t_str, node=node_c, sp=sp_cached)),
+        ("PRIMARY DIRECTIONS", lambda: run_directions(natal_s, birth_local, approx_age, node=node_c)),
     ]:
         try:
             blocks.append(f"=== {title} ===\n" + fn())
@@ -847,21 +1048,25 @@ def timing(
 def planetary_return(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
     ry: int, rm: int, rd: int, rtype: str = "Solar",
-    city: str = "Custom", nation: str = "Custom", hsys: str = "P",
+    city: str = "Custom", nation: str = "Custom", hsys: str = "P", node: str = "true",
 ):
     validate_tz(tz)
+    node_c = validate_node_mode(node)
+    city_c = (city or "Custom").strip() or "Custom"
+    nation_c = (nation or "Custom").strip() or "Custom"
+    hsys_c = (hsys or "P").strip().upper()
     rtype_clean = rtype.strip().capitalize()
     if rtype_clean not in ("Solar", "Lunar"):
         raise HTTPException(status_code=400, detail="rtype must be 'Solar' or 'Lunar'.")
 
-    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, city=city, nation=nation, hsys=hsys)
+    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, city=city_c, nation=nation_c, hsys=hsys_c)
     rf = PlanetaryReturnFactory(
-        natal_s, city=city, nation=nation, lng=lng, lat=lat, tz_str=tz,
+        natal_s, city=city_c, nation=nation_c, lng=lng, lat=lat, tz_str=tz,
         online=False, calculate_dignities=True,
     )
     ret_s = rf.next_return_from_date(ry, rm, rd, return_type=rtype_clean)
-    ret_s.city = city
-    ret_s.nation = nation
+    ret_s.city = city_c
+    ret_s.nation = nation_c
 
     plac_n = get_placidus_cusps(natal_s, y, m, d, h, mn, lat, lng, tz)
     plac_r = [getattr(ret_s, a).abs_pos for a in HOUSE_ATTRS]
@@ -872,19 +1077,31 @@ def planetary_return(
         active_points=FULL_POINTS,
         active_aspects=REL_ASPECTS,
     )
-    return enrich_xml(to_context(chart), [(natal_s, plac_n), (ret_s, plac_r)], include_full_traditional=False)
+    return enrich_xml(
+        to_context(chart),
+        [
+            {"subj": natal_s, "plac": plac_n, "hsys": hsys_c, "city": city_c, "nation": nation_c},
+            {"subj": ret_s, "plac": plac_r, "hsys": hsys_c, "city": city_c, "nation": nation_c},
+        ],
+        include_full_traditional=False,
+        node=node_c,
+    )
 
 
 @app.get("/relationship", response_class=PlainTextResponse)
 def relationship(
     y1: int, m1: int, d1: int, h1: int, mn1: int, lat1: float, lng1: float, tz1: str,
     y2: int, m2: int, d2: int, h2: int, mn2: int, lat2: float, lng2: float, tz2: str,
-    city1: str = "PersonA", city2: str = "PersonB",
+    city1: str = "PersonA", city2: str = "PersonB", node: str = "true",
 ):
     validate_tz(tz1)
     validate_tz(tz2)
-    a = make_subj("PersonA", y1, m1, d1, h1, mn1, lat1, lng1, tz1, city=city1)
-    b = make_subj("PersonB", y2, m2, d2, h2, mn2, lat2, lng2, tz2, city=city2)
+    node_c = validate_node_mode(node)
+    c1 = (city1 or "PersonA").strip() or "PersonA"
+    c2 = (city2 or "PersonB").strip() or "PersonB"
+
+    a = make_subj("PersonA", y1, m1, d1, h1, mn1, lat1, lng1, tz1, city=c1)
+    b = make_subj("PersonB", y2, m2, d2, h2, mn2, lat2, lng2, tz2, city=c2)
     plac_a = [getattr(a, attr).abs_pos for attr in HOUSE_ATTRS]
     plac_b = [getattr(b, attr).abs_pos for attr in HOUSE_ATTRS]
 
@@ -906,11 +1123,29 @@ def relationship(
 
     return (
         "=== SYNASTRY ===\n"
-        + enrich_xml(to_context(syn), [(a, plac_a), (b, plac_b)], include_full_traditional=False)
+        + enrich_xml(
+            to_context(syn),
+            [
+                {"subj": a, "plac": plac_a, "hsys": "P", "city": c1, "nation": "Custom"},
+                {"subj": b, "plac": plac_b, "hsys": "P", "city": c2, "nation": "Custom"},
+            ],
+            include_full_traditional=False,
+            node=node_c,
+        )
         + "\n\n=== MIDPOINT COMPOSITE ===\n"
-        + enrich_xml(to_context(mid), [(mid_s, plac_m)], include_full_traditional=False)
+        + enrich_xml(
+            to_context(mid),
+            [{"subj": mid_s, "plac": plac_m, "hsys": "P"}],
+            include_full_traditional=False,
+            node=node_c,
+        )
         + "\n\n=== DAVISON ===\n"
-        + enrich_xml(to_context(dav), [(dav_s, plac_d)], include_full_traditional=False)
+        + enrich_xml(
+            to_context(dav),
+            [{"subj": dav_s, "plac": plac_d, "hsys": "P"}],
+            include_full_traditional=False,
+            node=node_c,
+        )
     )
 
 
@@ -986,4 +1221,4 @@ def eclipses(
                 lines.append(f"  - {aname} {pname} (orb {d_orb:.2f}°)")
         else:
             lines.append("  - No natal aspects within orb")
-    return "\n".join(lines)
+    return "\n".join(lines) 
