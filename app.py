@@ -4,6 +4,7 @@ os.environ.setdefault("HOME", "/tmp")
 os.environ.setdefault("XDG_CACHE_HOME", "/tmp")
 
 from datetime import datetime
+from typing import Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import PlainTextResponse
 from kerykeion import (
@@ -60,10 +61,29 @@ TRANSIT_ASPECTS = [
     {"name": "sextile", "orb": 2},
 ]
 
+HOUSE_ATTRS = [
+    "first_house", "second_house", "third_house", "fourth_house",
+    "fifth_house", "sixth_house", "seventh_house", "eighth_house",
+    "ninth_house", "tenth_house", "eleventh_house", "twelfth_house",
+]
 
-def make_subj(name: str, y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str):
+ECLIPSE_ASPECT_ANGLES = [
+    ("conjunction", 0.0),
+    ("sextile", 60.0),
+    ("square", 90.0),
+    ("trine", 120.0),
+    ("opposition", 180.0),
+]
+
+
+def make_subj(
+    name: str, y: int, m: int, d: int, h: int, mn: int,
+    lat: float, lng: float, tz: str, city: str = "Custom", nation: str = "Custom",
+):
     return AstrologicalSubjectFactory.from_birth_data(
         name, y, m, d, h, mn,
+        city=city,
+        nation=nation,
         lng=lng,
         lat=lat,
         tz_str=tz,
@@ -102,24 +122,53 @@ def format_aspects(aspects, title: str = "ASPECTS") -> str:
     return "\n".join(lines)
 
 
+def house_for_deg(deg: float, house_cusps: list[float]) -> int:
+    deg = deg % 360.0
+    for i in range(12):
+        c1 = house_cusps[i] % 360.0
+        c2 = house_cusps[(i + 1) % 12] % 360.0
+        if c1 < c2:
+            if c1 <= deg < c2:
+                return i + 1
+        else:
+            if deg >= c1 or deg < c2:
+                return i + 1
+    return 1
+
+
+def find_deg_aspects(deg: float, subj, orb: float) -> list[tuple[float, str, str]]:
+    hits = []
+    for pt in FULL_POINTS:
+        obj = getattr(subj, pt.lower(), None)
+        if obj is None:
+            continue
+        pdeg = getattr(obj, "abs_pos", None)
+        if pdeg is None:
+            continue
+        diff = abs((deg - pdeg + 180.0) % 360.0 - 180.0)
+        for aname, angle in ECLIPSE_ASPECT_ANGLES:
+            d_orb = abs(diff - angle)
+            if d_orb <= orb:
+                hits.append((d_orb, aname, obj.name))
+    hits.sort(key=lambda x: x[0])
+    return hits
+
+
 @app.get("/", response_class=PlainTextResponse)
 def health():
     return "OK"
 
 
 @app.get("/natal", response_class=PlainTextResponse)
-def natal(y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str = "Europe/Warsaw"):
-    subj = make_subj("Natal", y, m, d, h, mn, lat, lng, tz)
+def natal(
+    y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float,
+    tz: str = "Europe/Warsaw", city: str = "Custom",
+):
+    subj = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, city=city)
     chart = ChartDataFactory.create_natal_chart_data(
         subj, active_points=FULL_POINTS, active_aspects=FULL_ASPECTS
     )
-    return (
-        to_context(chart)
-        + "\n\n"
-        + format_points_and_speeds(subj)
-        + "\n\n"
-        + format_aspects(chart.aspects, "ALL NATAL ASPECTS")
-    )
+    return to_context(chart)
 
 
 @app.get("/transit", response_class=PlainTextResponse)
@@ -132,13 +181,7 @@ def transit(
     chart = ChartDataFactory.create_transit_chart_data(
         natal_s, trans_s, active_points=FULL_POINTS, active_aspects=TRANSIT_ASPECTS
     )
-    return (
-        to_context(chart)
-        + "\n\n"
-        + format_points_and_speeds(trans_s, "TRANSIT SKY SPEEDS & DECLINATION")
-        + "\n\n"
-        + format_aspects(chart.aspects, "TRANSIT-TO-NATAL ASPECTS")
-    )
+    return to_context(chart)
 
 
 @app.get("/transit-range", response_class=PlainTextResponse)
@@ -264,11 +307,7 @@ def planetary_return(
         active_points=FULL_POINTS,
         active_aspects=REL_ASPECTS,
     )
-    return (
-        to_context(chart)
-        + "\n\n"
-        + format_aspects(chart.aspects, f"{rtype_clean.upper()} RETURN ASPECTS")
-    )
+    return to_context(chart)
 
 
 @app.get("/relationship", response_class=PlainTextResponse)
@@ -284,32 +323,71 @@ def relationship(
         a, b, active_points=FULL_POINTS, active_aspects=REL_ASPECTS
     )
     comp_f = CompositeSubjectFactory(a, b, house_anchor="auto")
-    mid_subj = comp_f.get_midpoint_composite_subject_model()
-    dav_subj = comp_f.get_davison_composite_subject_model()
-
     mid = ChartDataFactory.create_composite_chart_data(
-        mid_subj, active_points=FULL_POINTS, active_aspects=REL_ASPECTS
+        comp_f.get_midpoint_composite_subject_model(),
+        active_points=FULL_POINTS,
+        active_aspects=REL_ASPECTS,
     )
     dav = ChartDataFactory.create_composite_chart_data(
-        dav_subj, active_points=FULL_POINTS, active_aspects=REL_ASPECTS
+        comp_f.get_davison_composite_subject_model(),
+        active_points=FULL_POINTS,
+        active_aspects=REL_ASPECTS,
     )
 
     return (
         "=== SYNASTRY ===\n"
         + to_context(syn)
-        + "\n\n"
-        + format_aspects(syn.aspects, "SYNASTRY ASPECTS")
         + "\n\n=== MIDPOINT COMPOSITE ===\n"
         + to_context(mid)
-        + "\n\n"
-        + format_aspects(mid.aspects, "MIDPOINT COMPOSITE ASPECTS")
         + "\n\n=== DAVISON ===\n"
         + to_context(dav)
-        + "\n\n"
-        + format_aspects(dav.aspects, "DAVISON ASPECTS")
     )
 
 
 @app.get("/eclipses", response_class=PlainTextResponse)
-def eclipses(start_year: int = 2026, count: int = 6):
-    return EclipseFactory.search_global(start_year=start_year, count=count).model_dump_json(indent=2)
+def eclipses(
+    start_year: int = 2026,
+    count: int = 6,
+    orb: float = 3.0,
+    y: Optional[int] = None,
+    m: Optional[int] = None,
+    d: Optional[int] = None,
+    h: Optional[int] = None,
+    mn: Optional[int] = None,
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
+    tz: str = "Europe/Warsaw",
+):
+    res = EclipseFactory.search_global(start_year=start_year, count=count)
+    if None in (y, m, d, h, mn, lat, lng):
+        return res.model_dump_json(indent=2)
+
+    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz)
+    cusps = [getattr(natal_s, attr).abs_pos for attr in HOUSE_ATTRS]
+
+    events = []
+    for e in res.solar_eclipses:
+        events.append(("Solar", e.type, e.datestamp, e.sign, e.degree, e.ecliptic_longitude, e.saros))
+    for e in res.lunar_eclipses:
+        events.append(("Lunar", e.type, e.datestamp, e.sign, e.degree, e.ecliptic_longitude, e.saros))
+    events.sort(key=lambda x: x[2])
+
+    lines = [
+        f"=== ECLIPSES IN NATAL CHART (orb <= {orb:.2f}°) ===",
+        "(Note: for Lunar eclipses, listed degree & aspects are from eclipsed Moon; Sun is 180° opposite)",
+    ]
+    for kind, etype, dt, sgn, deg, lon, saros in events:
+        h_num = house_for_deg(lon, cusps)
+        if kind == "Lunar":
+            sun_h = house_for_deg((lon + 180.0) % 360.0, cusps)
+            h_info = f"Moon House {h_num} / Sun House {sun_h}"
+        else:
+            h_info = f"House {h_num}"
+        lines.append(f"{dt} | {kind} ({etype}) | {sgn} {deg:.2f}° (abs {lon:.2f}°) | Saros {saros} | {h_info}")
+        hits = find_deg_aspects(lon, natal_s, orb=orb)
+        if hits:
+            for d_orb, aname, pname in hits:
+                lines.append(f"  - {aname} {pname} (orb {d_orb:.2f}°)")
+        else:
+            lines.append("  - No natal aspects within orb")
+    return "\n".join(lines)
