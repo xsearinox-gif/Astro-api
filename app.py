@@ -402,7 +402,6 @@ def should_keep_aspect(
 ) -> bool:
     c1 = canon_point_name(p1)
     c2 = canon_point_name(p2)
-    # Unconditional & first: never emit axis-to-axis aspects (even cross-chart MC-MC / ASC-MC)
     if c1 in AXIS_NAMES and c2 in AXIS_NAMES:
         return False
     if axis_aspects == "primary" and (c1 in SECONDARY_AXIS_NAMES or c2 in SECONDARY_AXIS_NAMES):
@@ -630,7 +629,6 @@ def enrich_chart_element(
                 continue
             val = float(abs_str)
 
-            # Remove bare 'house' everywhere (P2 + P3 + A5)
             pt.attrib.pop("house", None)
 
             if role == "transit" and overlay_subj is not None:
@@ -664,7 +662,6 @@ def enrich_chart_element(
                 pt.set("natal_porphyry_house", str(npor_h))
                 pt.set("natal_porphyry_house_name", HOUSE_NAMES[npor_h])
             else:
-                # A5: No own_chart_house duplicate on normal/natal subjects
                 np_h = house_for_deg(val, plac_cusps)
                 nws_h = whole_sign_house(val, asc)
                 npor_h = house_for_deg(val, por_cusps)
@@ -793,13 +790,11 @@ def enrich_house_overlay(
             if val is None:
                 continue
 
-            # Clear stale legacy attributes (B3 + A-stare)
             item.attrib.pop("owner_house", None)
             item.attrib.pop("owner_house_number", None)
             item.set("abs_pos", f"{val:.2f}")
 
             if is_sec_in_first:
-                # Owner = second (transit/return), Projected into = first (natal: Placidus + Whole Sign + Porphyry)
                 ow_h = own_house_for_subject(val, owner_subj, owner_plac, owner_hsys)
                 proj_p = house_for_deg(val, target_plac)
                 proj_ws = whole_sign_house(val, target_asc)
@@ -812,12 +807,10 @@ def enrich_house_overlay(
                 item.set("owner_house_name", HOUSE_NAMES[ow_h])
                 item.set("owner_house_system", hsys_slug(owner_hsys))
 
-                # B4: natal houses of owner's degree always explicit in both branches
                 item.set("owner_natal_placidus_house", str(proj_p))
                 item.set("owner_natal_whole_sign_house", str(proj_ws))
                 item.set("owner_natal_porphyry_house", str(proj_por))
 
-                # B3: projected_house numeric + _number + _name + _system + whole_sign + porphyry
                 item.set("projected_house", str(proj_p))
                 item.set("projected_house_number", str(proj_p))
                 item.set("projected_house_name", HOUSE_NAMES[proj_p])
@@ -827,7 +820,6 @@ def enrich_house_overlay(
                 item.set("projected_porphyry_house", str(proj_por))
                 item.set("projected_porphyry_house_name", HOUSE_NAMES[proj_por])
             else:
-                # Owner = first (natal), Projected into = second (transit/return in target_hsys)
                 ow_p = house_for_deg(val, owner_plac)
                 ow_ws = whole_sign_house(val, owner_asc)
                 ow_por = house_for_deg(val, owner_por)
@@ -870,7 +862,12 @@ def filter_xml_aspects(
             p1 = canon_point_name(raw_p1)
             p2 = canon_point_name(raw_p2)
             if should_keep_aspect(p1, p2, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith):
-                if p1 in PRIMARY_AXES or p2 in PRIMARY_AXES or p1 in AXIS_NAMES or p2 in AXIS_NAMES:
+                # Uniform attribute schema across /natal, /transit, /return, /relationship (Defect 1)
+                a.set("p1", p1)
+                a.set("p2", p2)
+                a.set("p1_name", p1)
+                a.set("p2_name", p2)
+                if p1 in AXIS_NAMES or p2 in AXIS_NAMES:
                     a.set("axis", "true")
                 kept.append(a)
             else:
@@ -1540,19 +1537,24 @@ def planetary_return(
     subj_pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects="all", for_aspects=False)
     asp_pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects=axis_c, for_aspects=True)
 
+    # Defect 2 fix: natal_s ALWAYS in Placidus ("P"); r_hsys applies ONLY to return chart via ret_seed
     natal_s = make_subj(
         "Natal", y, m, d, h, mn, lat, lng, tz,
+        city=city_c, nation=nation_c, hsys="P", active_points=subj_pts,
+    )
+    ret_seed = natal_s if r_hsys == "P" else make_subj(
+        "NatalReturnSeed", y, m, d, h, mn, lat, lng, tz,
         city=city_c, nation=nation_c, hsys=r_hsys, active_points=subj_pts,
     )
     rf = PlanetaryReturnFactory(
-        natal_s, city=city_c, nation=nation_c, lng=lng, lat=lat, tz_str=tz,
+        ret_seed, city=city_c, nation=nation_c, lng=lng, lat=lat, tz_str=tz,
         online=False, calculate_dignities=True,
     )
     ret_s = rf.next_return_from_date(ry, rm, rd, return_type=rtype_clean)
     ret_s.city = city_c
     ret_s.nation = nation_c
 
-    plac_n = get_placidus_cusps(natal_s, y, m, d, h, mn, lat, lng, tz)
+    plac_n = [getattr(natal_s, a).abs_pos for a in HOUSE_ATTRS]
     cusps_r = [getattr(ret_s, a).abs_pos for a in HOUSE_ATTRS]
     chart = ChartDataFactory.create_return_chart_data(
         natal_subject=natal_s,
