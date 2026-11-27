@@ -87,6 +87,8 @@ HOUSE_NAMES = {
     5: "Fifth_House", 6: "Sixth_House", 7: "Seventh_House", 8: "Eighth_House",
     9: "Ninth_House", 10: "Tenth_House", 11: "Eleventh_House", 12: "Twelfth_House",
 }
+HOUSE_NAME_TO_NUM = {v.lower(): k for k, v in HOUSE_NAMES.items()}
+HOUSE_NAME_TO_NUM.update({v.replace("_", " ").lower(): k for k, v in HOUSE_NAMES.items()})
 
 HSYS_LABEL = {
     "P": "Placidus", "W": "Whole Sign", "O": "Porphyry",
@@ -95,6 +97,7 @@ HSYS_LABEL = {
 }
 
 SIGNS = ["Ari", "Tau", "Gem", "Can", "Leo", "Vir", "Lib", "Sco", "Sag", "Cap", "Aqu", "Pis"]
+SIGN_PREFIX_TO_IDX = {s.lower(): i for i, s in enumerate(SIGNS)}
 ANGULAR_OFFSETS = (0, 3, 6, 9)  # 1st, 4th, 7th, 10th signs
 
 SIGN_FULL = {
@@ -166,6 +169,24 @@ ECLIPSE_ASPECT_ANGLES = [
     ("trine", 120.0),
     ("opposition", 180.0),
 ]
+
+
+def canon_point_name(raw: str) -> str:
+    s = (raw or "").strip()
+    for prefix in (
+        "Natal_", "Transit_", "Return_", "PersonA_", "PersonB_", "First_", "Second_",
+        "Natal ", "Transit ", "Return ", "First ", "Second ",
+    ):
+        if s.startswith(prefix):
+            s = s[len(prefix):].strip()
+    s_norm = s.replace(" ", "_")
+    alias = {
+        "Asc": "Ascendant", "ASC": "Ascendant", "Ascendant": "Ascendant",
+        "Desc": "Descendant", "DSC": "Descendant", "Dsc": "Descendant", "Descendant": "Descendant",
+        "MC": "Medium_Coeli", "Mc": "Medium_Coeli", "Medium_Coeli": "Medium_Coeli",
+        "IC": "Imum_Coeli", "Ic": "Imum_Coeli", "Imum_Coeli": "Imum_Coeli",
+    }
+    return alias.get(s_norm, s_norm)
 
 
 def hsys_label(code: Optional[str]) -> str:
@@ -360,15 +381,16 @@ def get_placidus_cusps(subj, y: int, m: int, d: int, h: int, mn: int, lat: float
 def should_keep_point_in_tree(
     pname: str, node: str = "true", south_nodes: bool = False, lilith: str = "true"
 ) -> bool:
-    if not south_nodes and pname in SOUTH_NODE_NAMES:
+    p = canon_point_name(pname)
+    if not south_nodes and p in SOUTH_NODE_NAMES:
         return False
-    if node == "true" and pname in MEAN_NODE_NAMES:
+    if node == "true" and p in MEAN_NODE_NAMES:
         return False
-    if node == "mean" and pname in TRUE_NODE_NAMES:
+    if node == "mean" and p in TRUE_NODE_NAMES:
         return False
-    if lilith == "true" and pname == "Mean_Lilith":
+    if lilith == "true" and p == "Mean_Lilith":
         return False
-    if lilith == "mean" and pname == "True_Lilith":
+    if lilith == "mean" and p == "True_Lilith":
         return False
     return True
 
@@ -378,13 +400,16 @@ def should_keep_aspect(
     node: str = "true", axis_aspects: str = "primary",
     south_nodes: bool = False, lilith: str = "true",
 ) -> bool:
-    if p1 in AXIS_NAMES and p2 in AXIS_NAMES:
+    c1 = canon_point_name(p1)
+    c2 = canon_point_name(p2)
+    # Unconditional & first: never emit axis-to-axis aspects (even cross-chart MC-MC / ASC-MC)
+    if c1 in AXIS_NAMES and c2 in AXIS_NAMES:
         return False
-    if axis_aspects == "primary" and (p1 in SECONDARY_AXIS_NAMES or p2 in SECONDARY_AXIS_NAMES):
+    if axis_aspects == "primary" and (c1 in SECONDARY_AXIS_NAMES or c2 in SECONDARY_AXIS_NAMES):
         return False
-    if not should_keep_point_in_tree(p1, node=node, south_nodes=south_nodes, lilith=lilith):
+    if not should_keep_point_in_tree(c1, node=node, south_nodes=south_nodes, lilith=lilith):
         return False
-    if not should_keep_point_in_tree(p2, node=node, south_nodes=south_nodes, lilith=lilith):
+    if not should_keep_point_in_tree(c2, node=node, south_nodes=south_nodes, lilith=lilith):
         return False
     return True
 
@@ -598,14 +623,14 @@ def enrich_chart_element(
                 continue
 
             if "speed" in pt.attrib:
-                pt.set("speed_type", "rotation" if pname in AXIS_NAMES else "orbital")
+                pt.set("speed_type", "rotation" if canon_point_name(pname) in AXIS_NAMES else "orbital")
 
             abs_str = pt.get("abs_pos")
             if abs_str is None:
                 continue
             val = float(abs_str)
 
-            # Remove bare 'house' on all points (P2 + P3)
+            # Remove bare 'house' everywhere (P2 + P3 + A5)
             pt.attrib.pop("house", None)
 
             if role == "transit" and overlay_subj is not None:
@@ -639,10 +664,7 @@ def enrich_chart_element(
                 pt.set("natal_porphyry_house", str(npor_h))
                 pt.set("natal_porphyry_house_name", HOUSE_NAMES[npor_h])
             else:
-                own_h = own_house_for_subject(val, subj, own_cusps, code)
-                pt.set("own_chart_house", str(own_h))
-                pt.set("own_chart_house_name", HOUSE_NAMES[own_h])
-                pt.set("own_chart_house_system", hsys_slug(code))
+                # A5: No own_chart_house duplicate on normal/natal subjects
                 np_h = house_for_deg(val, plac_cusps)
                 nws_h = whole_sign_house(val, asc)
                 npor_h = house_for_deg(val, por_cusps)
@@ -694,6 +716,36 @@ def lookup_point_abs_pos(subj, pname: str) -> Optional[float]:
     return getattr(obj, "abs_pos", None)
 
 
+def lookup_overlay_abs_pos(
+    el: ET.Element, owner_subj, owner_cusps: list[float], is_cusp: bool = False
+) -> Optional[float]:
+    pname = el.get("point_name") or el.get("name") or el.get("point") or el.get("cusp_name") or ""
+    val = lookup_point_abs_pos(owner_subj, pname)
+    if val is not None:
+        return val
+    if is_cusp:
+        oh = (el.get("owner_house_number") or el.get("owner_house") or el.get("house") or pname or "").strip()
+        if oh.isdigit() and 1 <= int(oh) <= 12:
+            return owner_cusps[int(oh) - 1]
+        num = HOUSE_NAME_TO_NUM.get(oh.lower())
+        if num is not None:
+            return owner_cusps[num - 1]
+    abs_s = el.get("abs_pos")
+    if abs_s is not None:
+        try:
+            return float(abs_s)
+        except ValueError:
+            pass
+    sgn = (el.get("sign") or "").strip()[:3].lower()
+    deg_s = el.get("degree") or el.get("position")
+    if sgn in SIGN_PREFIX_TO_IDX and deg_s is not None:
+        try:
+            return (SIGN_PREFIX_TO_IDX[sgn] * 30.0 + float(deg_s)) % 360.0
+        except ValueError:
+            pass
+    return None
+
+
 def enrich_house_overlay(
     root: ET.Element,
     subj1, plac1: list[float], hsys1: str,
@@ -708,85 +760,122 @@ def enrich_house_overlay(
         return
 
     asc1 = subj1.ascendant.abs_pos
-    asc2 = subj2.ascendant.abs_pos
+    mc1 = subj1.medium_coeli.abs_pos
+    por1 = porphyry_cusps(asc1, mc1)
 
-    for section_name, owner_subj, owner_plac, owner_asc, owner_hsys, target_subj, target_plac, target_asc, target_hsys, is_sec_in_first in (
-        ("first_points_in_second", subj1, plac1, asc1, hsys1, subj2, plac2, asc2, hsys2, False),
-        ("second_points_in_first", subj2, plac2, asc2, hsys2, subj1, plac1, asc1, hsys1, True),
-    ):
+    asc2 = subj2.ascendant.abs_pos
+    mc2 = subj2.medium_coeli.abs_pos
+    por2 = porphyry_cusps(asc2, mc2)
+
+    sections = (
+        ("first_points_in_second", subj1, plac1, asc1, por1, hsys1, subj2, plac2, asc2, por2, hsys2, False, False),
+        ("second_points_in_first", subj2, plac2, asc2, por2, hsys2, subj1, plac1, asc1, por1, hsys1, True, False),
+        ("first_cusps_in_second", subj1, plac1, asc1, por1, hsys1, subj2, plac2, asc2, por2, hsys2, False, True),
+        ("second_cusps_in_first", subj2, plac2, asc2, por2, hsys2, subj1, plac1, asc1, por1, hsys1, True, True),
+    )
+
+    for (
+        section_name,
+        owner_subj, owner_plac, owner_asc, owner_por, owner_hsys,
+        target_subj, target_plac, target_asc, target_por, target_hsys,
+        is_sec_in_first, is_cusp,
+    ) in sections:
         sec_el = ov_el.find(section_name)
         if sec_el is None:
             continue
-        for pih in list(sec_el):
-            pname = pih.get("point_name") or pih.get("name") or pih.get("point") or ""
-            if not should_keep_point_in_tree(pname, node=node, south_nodes=south_nodes, lilith=lilith):
-                sec_el.remove(pih)
+        for item in list(sec_el):
+            pname = item.get("point_name") or item.get("name") or item.get("point") or ""
+            if not is_cusp and not should_keep_point_in_tree(pname, node=node, south_nodes=south_nodes, lilith=lilith):
+                sec_el.remove(item)
                 continue
 
-            val = lookup_point_abs_pos(owner_subj, pname)
+            val = lookup_overlay_abs_pos(item, owner_subj, owner_plac, is_cusp=is_cusp)
             if val is None:
                 continue
 
-            pih.attrib.pop("owner_house", None)
-            pih.attrib.pop("owner_house_number", None)
+            # Clear stale legacy attributes (B3 + A-stare)
+            item.attrib.pop("owner_house", None)
+            item.attrib.pop("owner_house_number", None)
+            item.set("abs_pos", f"{val:.2f}")
 
             if is_sec_in_first:
-                # Owner = second (transit/return), Projected into = first (natal: Placidus + Whole Sign)
+                # Owner = second (transit/return), Projected into = first (natal: Placidus + Whole Sign + Porphyry)
                 ow_h = own_house_for_subject(val, owner_subj, owner_plac, owner_hsys)
                 proj_p = house_for_deg(val, target_plac)
                 proj_ws = whole_sign_house(val, target_asc)
-                ow_np = house_for_deg(val, target_plac)
+                proj_por = house_for_deg(val, target_por)
 
                 if is_transit:
-                    pih.set("owner_transit_house", str(ow_h))
+                    item.set("owner_transit_house", str(ow_h))
                 else:
-                    pih.set("owner_return_house", str(ow_h))
-                pih.set("owner_natal_placidus_house", str(ow_np))
-                pih.set("owner_natal_whole_sign_house", str(proj_ws))
-                pih.set("owner_house_name", HOUSE_NAMES[ow_h])
-                pih.set("owner_house_system", hsys_slug(owner_hsys))
+                    item.set("owner_return_house", str(ow_h))
+                item.set("owner_house_name", HOUSE_NAMES[ow_h])
+                item.set("owner_house_system", hsys_slug(owner_hsys))
 
-                pih.set("projected_house", str(proj_p))
-                pih.set("projected_house_name", HOUSE_NAMES[proj_p])
-                pih.set("projected_house_system", hsys_slug(target_hsys))
-                pih.set("projected_whole_sign_house", str(proj_ws))
-                pih.set("projected_whole_sign_house_name", HOUSE_NAMES[proj_ws])
+                # B4: natal houses of owner's degree always explicit in both branches
+                item.set("owner_natal_placidus_house", str(proj_p))
+                item.set("owner_natal_whole_sign_house", str(proj_ws))
+                item.set("owner_natal_porphyry_house", str(proj_por))
+
+                # B3: projected_house numeric + _number + _name + _system + whole_sign + porphyry
+                item.set("projected_house", str(proj_p))
+                item.set("projected_house_number", str(proj_p))
+                item.set("projected_house_name", HOUSE_NAMES[proj_p])
+                item.set("projected_house_system", hsys_slug(target_hsys))
+                item.set("projected_whole_sign_house", str(proj_ws))
+                item.set("projected_whole_sign_house_name", HOUSE_NAMES[proj_ws])
+                item.set("projected_porphyry_house", str(proj_por))
+                item.set("projected_porphyry_house_name", HOUSE_NAMES[proj_por])
             else:
                 # Owner = first (natal), Projected into = second (transit/return in target_hsys)
                 ow_p = house_for_deg(val, owner_plac)
                 ow_ws = whole_sign_house(val, owner_asc)
+                ow_por = house_for_deg(val, owner_por)
                 proj_h = own_house_for_subject(val, target_subj, target_plac, target_hsys)
                 proj_ws = whole_sign_house(val, target_asc)
+                proj_por = house_for_deg(val, target_por)
 
-                pih.set("owner_natal_placidus_house", str(ow_p))
-                pih.set("owner_natal_whole_sign_house", str(ow_ws))
-                pih.set("owner_house_name", HOUSE_NAMES[ow_p])
+                item.set("owner_natal_placidus_house", str(ow_p))
+                item.set("owner_natal_whole_sign_house", str(ow_ws))
+                item.set("owner_natal_porphyry_house", str(ow_por))
+                item.set("owner_house_name", HOUSE_NAMES[ow_p])
 
-                pih.set("projected_house", str(proj_h))
-                pih.set("projected_house_name", HOUSE_NAMES[proj_h])
-                pih.set("projected_house_system", hsys_slug(target_hsys))
-                pih.set("projected_whole_sign_house", str(proj_ws))
-                pih.set("projected_whole_sign_house_name", HOUSE_NAMES[proj_ws])
+                item.set("projected_house", str(proj_h))
+                item.set("projected_house_number", str(proj_h))
+                item.set("projected_house_name", HOUSE_NAMES[proj_h])
+                item.set("projected_house_system", hsys_slug(target_hsys))
+                item.set("projected_whole_sign_house", str(proj_ws))
+                item.set("projected_whole_sign_house_name", HOUSE_NAMES[proj_ws])
+                item.set("projected_porphyry_house", str(proj_por))
+                item.set("projected_porphyry_house_name", HOUSE_NAMES[proj_por])
 
 
 def filter_xml_aspects(
     root: ET.Element, node: str = "true", axis_aspects: str = "primary",
     south_nodes: bool = False, lilith: str = "true",
 ):
-    asp_el = root.find("aspects")
-    if asp_el is None:
-        return
-    kept = []
-    for a in list(asp_el.findall("aspect")):
-        p1 = a.get("p1", "")
-        p2 = a.get("p2", "")
-        if should_keep_aspect(p1, p2, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith):
-            if p1 in AXIS_NAMES or p2 in AXIS_NAMES:
-                a.set("axis", "true")
-            kept.append(a)
-        else:
-            asp_el.remove(a)
-    asp_el.set("count", str(len(kept)))
+    containers = []
+    seen_ids = set()
+    for el in root.iter():
+        if el.tag in ("aspects", "inter_aspects", "inter_chart_aspects") or el.find("aspect") is not None:
+            if id(el) not in seen_ids:
+                seen_ids.add(id(el))
+                containers.append(el)
+
+    for asp_el in containers:
+        kept = []
+        for a in list(asp_el.findall("aspect")):
+            raw_p1 = a.get("p1") or a.get("p1_name") or a.get("point_a") or a.get("first_point") or a.get("point1") or ""
+            raw_p2 = a.get("p2") or a.get("p2_name") or a.get("point_b") or a.get("second_point") or a.get("point2") or ""
+            p1 = canon_point_name(raw_p1)
+            p2 = canon_point_name(raw_p2)
+            if should_keep_aspect(p1, p2, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith):
+                if p1 in PRIMARY_AXES or p2 in PRIMARY_AXES or p1 in AXIS_NAMES or p2 in AXIS_NAMES:
+                    a.set("axis", "true")
+                kept.append(a)
+            else:
+                asp_el.remove(a)
+        asp_el.set("count", str(len(kept)))
 
 
 def enrich_xml(
@@ -832,8 +921,7 @@ def enrich_xml(
     if root.tag != "chart":
         filter_xml_aspects(root, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith)
         if effective_aspect_points is not None:
-            ap_el = root.find("active_points")
-            if ap_el is not None:
+            for ap_el in root.iter("active_points"):
                 ap_el.text = ", ".join(effective_aspect_points)
 
     ET.indent(root, space="  ")
@@ -866,8 +954,9 @@ def format_any_aspects(
         p1, p2, asp, orb, mv = extract_aspect_tuple(a)
         if not should_keep_aspect(p1, p2, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith):
             continue
+        c1, c2 = canon_point_name(p1), canon_point_name(p2)
         mv_s = f", {mv}" if mv else ""
-        ax_s = " [axis]" if (p1 in AXIS_NAMES or p2 in AXIS_NAMES) else ""
+        ax_s = " [axis]" if (c1 in AXIS_NAMES or c2 in AXIS_NAMES) else ""
         ov_s = " [also_in_progression]" if (overlap_keys and (p1, p2, asp.lower()) in overlap_keys) else ""
         lines.append(f"{p1} {asp} {p2} (orb {orb:.2f}°{mv_s}){ax_s}{ov_s}")
         count += 1
@@ -901,7 +990,6 @@ def zr_valens_360(
     target_d = max(0.0, (target_dt - birth_dt).total_seconds() / 86400.0)
     limit_d = max(212.0 * 360.0, target_d + 3600.0)
 
-    # L1 with LB after 12 signs (211 years), once!
     l1s = []
     cur_days = 0.0
     cur_i = start_idx
@@ -1140,7 +1228,8 @@ def run_directions(
 
     def fmt_pd(x):
         dt_iso = (birth_local + timedelta(days=x.direction_years * TROPICAL_YEAR_DAYS)).strftime("%Y-%m-%d")
-        ax_s = " [axis]" if (str(x.promissor) in AXIS_NAMES or str(x.significator) in AXIS_NAMES) else ""
+        c1, c2 = canon_point_name(str(x.promissor)), canon_point_name(str(x.significator))
+        ax_s = " [axis]" if (c1 in AXIS_NAMES or c2 in AXIS_NAMES) else ""
         return f"  age {x.direction_years:.2f}y (arc {x.arc:.2f}°) -> {dt_iso}: {x.promissor} {x.aspect} {x.significator}{ax_s}"
 
     lines = [f"Method: Placidus Semi-Arc | rate_key={rate_key} (1y={TROPICAL_YEAR_DAYS}d) | window around age {approx_age:.1f} (-3y..+5y)"]
@@ -1222,7 +1311,6 @@ def transit(
     subj_pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects="all", for_aspects=False)
     asp_pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects=axis_c, for_aspects=True)
 
-    # Natal ALWAYS in Placidus + Whole Sign overlay (P4)
     natal_s = make_subj(
         "Natal", y, m, d, h, mn, lat, lng, tz,
         city=city_c, nation=nation_c, hsys="P", active_points=subj_pts,
@@ -1294,7 +1382,8 @@ def transit_range(
     lines = [f"=== EXACT TRANSIT EVENTS ({sy:04d}-{sm:02d}-{sd:02d} .. {ey:04d}-{em:02d}-{ed:02d}, tz={tz}, node={node_c}, axis_aspects={axis_c}) ==="]
     for ev in res.events:
         if should_keep_aspect(ev.p1_name, ev.p2_name, node=node_c, axis_aspects=axis_c, south_nodes=south_nodes, lilith=lilith_c):
-            ax_s = " [axis]" if (ev.p1_name in AXIS_NAMES or ev.p2_name in AXIS_NAMES) else ""
+            c1, c2 = canon_point_name(ev.p1_name), canon_point_name(ev.p2_name)
+            ax_s = " [axis]" if (c1 in AXIS_NAMES or c2 in AXIS_NAMES) else ""
             lines.append(
                 f"{ev.p1_name} {ev.aspect} {ev.p2_name} | exact={ev.exact_moment} | "
                 f"min_orb={ev.min_orb:.3f}° | window={ev.applying_start}..{ev.separating_end}{ax_s}"
@@ -1637,7 +1726,7 @@ def eclipses(
         hits.sort(key=lambda x: x[0])
         if hits:
             for d_orb, aname, pname in hits:
-                ax_s = " [axis]" if pname in AXIS_NAMES else ""
+                ax_s = " [axis]" if canon_point_name(pname) in AXIS_NAMES else ""
                 lines.append(f"  - {aname} {pname} (orb {d_orb:.2f}°){ax_s}")
         else:
             lines.append("  - No natal aspects within orb")
