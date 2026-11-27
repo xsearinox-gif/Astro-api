@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Astro Raw Panel</title>
+<style>
+  :root { --bg:#0f1219; --card:#171c26; --border:#2a3244; --text:#e8edf7; --muted:#93a0b8; --accent:#5b8cff; --accent2:#2dd4bf; --warn:#f59e0b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); line-height:1.45; }
+  .wrap { max-width:1180px; margin:0 auto; padding:14px; }
+  h1 { font-size:1.25rem; margin:0 0 10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:12px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:8px; }
+  label { display:flex; flex-direction:column; font-size:0.78rem; color:var(--muted); gap:3px; }
+  input, select { background:#0c0f15; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 8px; font-size:0.9rem; width:100%; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:7px; padding:9px 14px; font-weight:600; font-size:0.9rem; cursor:pointer; }
+  button.sec { background:#263044; color:var(--text); }
+  button.ok { background:#0f766e; }
+  button:disabled { opacity:0.5; cursor:wait; }
+  .city-res { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  .chip { background:#222a3b; border:1px solid var(--border); border-radius:999px; padding:4px 10px; font-size:0.8rem; cursor:pointer; color:var(--text); }
+  .tabs { display:flex; gap:6px; overflow-x:auto; padding-bottom:6px; margin-bottom:10px; border-bottom:1px solid var(--border); }
+  .tab { background:#1d2433; color:var(--muted); border:1px solid var(--border); padding:7px 12px; border-radius:7px; white-space:nowrap; font-size:0.85rem; }
+  .tab.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .pane { display:none; }
+  .pane.active { display:block; }
+  .tbl-wrap { overflow-x:auto; border:1px solid var(--border); border-radius:8px; margin-bottom:12px; }
+  table { width:100%; border-collapse:collapse; font-size:0.83rem; }
+  th, td { padding:6px 8px; border-bottom:1px solid #222938; text-align:left; white-space:nowrap; }
+  th { background:#1c2331; color:#b7c3d9; position:sticky; top:0; }
+  tr:hover td { background:#1d2433; }
+  pre { background:#0b0e14; border:1px solid var(--border); border-radius:8px; padding:10px; overflow-x:auto; font-size:0.8rem; white-space:pre-wrap; word-break:break-word; }
+  .badge { display:inline-block; padding:1px 6px; border-radius:4px; font-size:0.72rem; background:#263044; color:var(--accent2); }
+  .badge.warn { color:var(--warn); }
+  .status { font-size:0.85rem; color:var(--accent2); min-height:1.2em; }
+  details summary { cursor:pointer; color:#b7c3d9; font-weight:600; font-size:0.9rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1><span>Astro Raw Panel</span><span class="status" id="status">Gotowy</span></h1>
+
+  <div class="card">
+    <div class="row" style="margin-top:0; margin-bottom:8px;">
+      <select id="savedProfiles" style="max-width:240px;"></select>
+      <button type="button" class="sec" onclick="loadProfile()">Wczytaj</button>
+      <button type="button" class="sec" onclick="saveProfile()">Zapisz profil</button>
+      <button type="button" class="sec" onclick="deleteProfile()">Usuń</button>
+    </div>
+
+    <div class="grid">
+      <label>Nazwa profilu<input id="p_name" value="Marek" /></label>
+      <label>Data urodzenia<input id="b_date" type="date" value="1991-10-02" /></label>
+      <label>Godzina (lokalna)<input id="b_time" type="time" value="11:50" /></label>
+      <label>Miasto (szukaj)<input id="city" value="Mysłowice" /></label>
+      <label>Szerokość (lat)<input id="lat" type="number" step="0.0001" value="50.24" /></label>
+      <label>Długość (lng)<input id="lng" type="number" step="0.0001" value="19.14" /></label>
+      <label>Strefa IANA (tz)<input id="tz" value="Europe/Warsaw" /></label>
+      <label>Kraj (etykieta)<input id="nation" value="PL" /></label>
+    </div>
+    <div class="row">
+      <button type="button" class="sec" onclick="findCity('A')">Szukaj miasta (lat/lng/tz)</button>
+      <div id="cityResultsA" class="city-res"></div>
+    </div>
+
+    <details style="margin-top:10px;" open>
+      <summary>Ustawienia analizy (Data docelowa, Tranzyty, Return, Zaćmienia, Filtry)</summary>
+      <div class="grid" style="margin-top:8px;">
+        <label>Data docelowa<input id="t_date" type="date" /></label>
+        <label>Godzina docelowa<input id="t_time" type="time" /></label>
+        <label>Zakres tranzytów od<input id="tr_start" type="date" /></label>
+        <label>Zakres tranzytów do<input id="tr_end" type="date" /></label>
+        <label>Return od daty<input id="ret_date" type="date" /></label>
+        <label>Typ zwrotu<select id="rtype"><option value="Solar">Solar</option><option value="Lunar">Lunar</option></select></label>
+        <label>System domów (tranzyt/return)<select id="hsys"><option value="P">Placidus (P)</option><option value="W">Whole Sign (W)</option><option value="O">Porphyry (O)</option></select></label>
+        <label>Zaćmienia od roku<input id="ecl_year" type="number" value="2026" /></label>
+        <label>Orb zaćmień (°)<input id="ecl_orb" type="number" step="0.5" value="3.0" /></label>
+        <label>Węzeł w aspektach<select id="node"><option value="true">True</option><option value="mean">Mean</option><option value="both">Both</option></select></label>
+        <label>Osie w aspektach<select id="axis_aspects"><option value="primary">ASC + MC</option><option value="all">Wszystkie 4</option></select></label>
+        <label>Lilith<select id="lilith"><option value="true">True</option><option value="mean">Mean</option><option value="both">Both</option></select></label>
+      </div>
+    </details>
+
+    <details style="margin-top:10px;">
+      <summary>Osoba B (opcjonalnie — do Synastrii, Kompozytu i Davisona)</summary>
+      <div class="grid" style="margin-top:8px;">
+        <label>Imię B<input id="b_name2" value="PersonB" /></label>
+        <label>Data ur. B<input id="b_date2" type="date" /></label>
+        <label>Godzina B<input id="b_time2" type="time" /></label>
+        <label>Miasto B<input id="city2" value="" placeholder="np. Warszawa" /></label>
+        <label>lat B<input id="lat2" type="number" step="0.0001" /></label>
+        <label>lng B<input id="lng2" type="number" step="0.0001" /></label>
+        <label>tz B<input id="tz2" value="Europe/Warsaw" /></label>
+      </div>
+      <div class="row">
+        <button type="button" class="sec" onclick="findCity('B')">Szukaj miasta B</button>
+        <div id="cityResultsB" class="city-res"></div>
+      </div>
+    </details>
+
+    <div class="row" style="margin-top:12px;">
+      <button id="runBtn" onclick="runAll()">Oblicz wszystko</button>
+      <button type="button" class="ok" onclick="copyReportMarkdown()">Kopiuj pełny raport (Markdown)</button>
+      <button type="button" class="sec" onclick="copyActivePane()">Kopiuj aktualną zakładkę</button>
+      <button type="button" class="sec" onclick="openReportUrl()">Otwórz /report</button>
+    </div>
+  </div>
+
+  <div class="tabs" id="tabs">
+    <button class="tab active" onclick="showTab('natal', this)">Natal &amp; Godności</button>
+    <button class="tab" onclick="showTab('houses', this)">Domy (P/WS/O)</button>
+    <button class="tab" onclick="showTab('lots', this)">17 Lotów</button>
+    <button class="tab" onclick="showTab('aspects', this)">Aspekty</button>
+    <button class="tab" onclick="showTab('timing', this)">Timing &amp; ZR</button>
+    <button class="tab" onclick="showTab('transit', this)">Tranzyty</button>
+    <button class="tab" onclick="showTab('return', this)">Return &amp; Zaćmienia</button>
+    <button class="tab" onclick="showTab('rel', this)">Relacje</button>
+  </div>
+
+  <div id="pane-natal" class="pane active"></div>
+  <div id="pane-houses" class="pane"></div>
+  <div id="pane-lots" class="pane"></div>
+  <div id="pane-aspects" class="pane"></div>
+  <div id="pane-timing" class="pane"></div>
+  <div id="pane-transit" class="pane"></div>
+  <div id="pane-return" class="pane"></div>
+  <div id="pane-rel" class="pane"></div>
+</div>
+
+<script>
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function(m) {
+    return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[m];
+  });
+}
+function pad2(n) { return String(n).padStart(2, '0'); }
+var lastAspectsRows = [];
+
+function initDefaults() {
+  var now = new Date();
+  var today = now.getFullYear() + '-' + pad2(now.getMonth()+1) + '-' + pad2(now.getDate());
+  var hhmm = pad2(now.getHours()) + ':' + pad2(now.getMinutes());
+  var plus30 = new Date(now.getTime() + 30 * 86400000);
+  var endStr = plus30.getFullYear() + '-' + pad2(plus30.getMonth()+1) + '-' + pad2(plus30.getDate());
+  document.getElementById('t_date').value = today;
+  document.getElementById('t_time').value = hhmm;
+  document.getElementById('tr_start').value = today;
+  document.getElementById('tr_end').value = endStr;
+  document.getElementById('ecl_year').value = now.getFullYear();
+  syncReturnDefaultDate();
+  refreshProfileDropdown();
+}
+
+function syncReturnDefaultDate() {
+  var bd = document.getElementById('b_date').value;
+  var td = document.getElementById('t_date').value;
+  if (!bd || !td) return;
+  var parts = bd.split('-').map(Number);
+  var ty = Number(td.split('-')[0]);
+  var ref = new Date(ty, parts[1] - 1, parts[2] - 1);
+  var tdObj = new Date(td + 'T00:00:00');
+  if (ref > tdObj) ref = new Date(ty - 1, parts[1] - 1, parts[2] - 1);
+  document.getElementById('ret_date').value = ref.getFullYear() + '-' + pad2(ref.getMonth()+1) + '-' + pad2(ref.getDate());
+}
+document.getElementById('b_date').addEventListener('change', syncReturnDefaultDate);
+
+function showTab(id, btn) {
+  document.querySelectorAll('.pane').forEach(function(p){ p.classList.remove('active'); });
+  document.querySelectorAll('.tab').forEach(function(t){ t.classList.remove('active'); });
+  document.getElementById('pane-' + id).classList.add('active');
+  btn.classList.add('active');
+}
+function setStatus(msg) { document.getElementById('status').textContent = msg; }
+
+async function findCity(which) {
+  var q = document.getElementById(which === 'A' ? 'city' : 'city2').value.trim();
+  var box = document.getElementById(which === 'A' ? 'cityResultsA' : 'cityResultsB');
+  if (!q) return;
+  box.innerHTML = '<span class="badge">Szukam...</span>';
+  try {
+    var r = await fetch('https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(q) + '&count=6&language=pl&format=json');
+    var data = await r.json();
+    var list = data.results || [];
+    if (!list.length) { box.innerHTML = '<span class="badge warn">Brak wyników</span>'; return; }
+    box.innerHTML = '';
+    list.forEach(function(item) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip';
+      b.textContent = item.name + ', ' + (item.admin1 || '') + ' (' + (item.country_code || '') + ') [' + item.latitude.toFixed(2) + ', ' + item.longitude.toFixed(2) + ', ' + (item.timezone || '?') + ']';
+      b.onclick = function() {
+        if (which === 'A') {
+          document.getElementById('city').value = item.name;
+          document.getElementById('lat').value = item.latitude.toFixed(4);
+          document.getElementById('lng').value = item.longitude.toFixed(4);
+          if (item.timezone) document.getElementById('tz').value = item.timezone;
+          if (item.country_code) document.getElementById('nation').value = item.country_code;
+        } else {
+          document.getElementById('city2').value = item.name;
+          document.getElementById('lat2').value = item.latitude.toFixed(4);
+          document.getElementById('lng2').value = item.longitude.toFixed(4);
+          if (item.timezone) document.getElementById('tz2').value = item.timezone;
+        }
+        box.innerHTML = '';
+      };
+      box.appendChild(b);
+    });
+  } catch (e) {
+    box.innerHTML = '<span class="badge warn">Błąd: ' + esc(e.message) + '</span>';
+  }
+}
+
+function getProfiles() { try { return JSON.parse(localStorage.getItem('astro_profiles_v1') || '{}'); } catch (e) { return {}; } }
+function refreshProfileDropdown() {
+  var sel = document.getElementById('savedProfiles');
+  var profs = getProfiles();
+  sel.innerHTML = '<option value="">-- Zapisane profile --</option>';
+  Object.keys(profs).sort().forEach(function(k) {
+    var o = document.createElement('option');
+    o.value = k; o.textContent = k; sel.appendChild(o);
+  });
+}
+function saveProfile() {
+  var name = document.getElementById('p_name').value.trim();
+  if (!name) return alert('Podaj nazwę profilu');
+  var profs = getProfiles();
+  profs[name] = {
+    b_date: document.getElementById('b_date').value, b_time: document.getElementById('b_time').value,
+    city: document.getElementById('city').value, lat: document.getElementById('lat').value,
+    lng: document.getElementById('lng').value, tz: document.getElementById('tz').value, nation: document.getElementById('nation').value
+  };
+  localStorage.setItem('astro_profiles_v1', JSON.stringify(profs));
+  refreshProfileDropdown();
+  document.getElementById('savedProfiles').value = name;
+  setStatus('Zapisano profil: ' + name);
+}
+function loadProfile() {
+  var k = document.getElementById('savedProfiles').value;
+  if (!k) return;
+  var p = getProfiles()[k];
+  if (!p) return;
+  document.getElementById('p_name').value = k;
+  ['b_date','b_time','city','lat','lng','tz','nation'].forEach(function(f) {
+    if (p[f] !== undefined) document.getElementById(f).value = p[f];
+  });
+  syncReturnDefaultDate();
+  setStatus('Wczytano: ' + k);
+}
+function deleteProfile() {
+  var k = document.getElementById('savedProfiles').value;
+  if (!k) return;
+  var profs = getProfiles(); delete profs[k];
+  localStorage.setItem('astro_profiles_v1', JSON.stringify(profs));
+  refreshProfileDropdown();
+  setStatus('Usunięto: ' + k);
+}
+
+function makeTable(headers, rows) {
+  if (!rows.length) return '<p style="color:var(--muted)">Brak pozycji.</p>';
+  var html = '<div class="tbl-wrap"><table><thead><tr>' + headers.map(function(h){ return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>';
+  rows.forEach(function(r){ html += '<tr>' + r.map(function(c){ return '<td>' + esc(c) + '</td>'; }).join('') + '</tr>'; });
+  return html + '</tbody></table></div>';
+}
+
+function qs(obj) { return new URLSearchParams(obj).toString(); }
+
+function buildParams() {
+  var bd = document.getElementById('b_date').value.split('-').map(Number);
+  var bt = document.getElementById('b_time').value.split(':').map(Number);
+  var td = document.getElementById('t_date').value;
+  var tt = document.getElementById('t_time').value || '12:00';
+  var tda = td.split('-').map(Number);
+  var tta = tt.split(':').map(Number);
+  var sa = document.getElementById('tr_start').value.split('-').map(Number);
+  var ea = document.getElementById('tr_end').value.split('-').map(Number);
+  var ra = document.getElementById('ret_date').value.split('-').map(Number);
+  var base = {
+    y: bd[0], m: bd[1], d: bd[2], h: bt[0], mn: bt[1],
+    lat: document.getElementById('lat').value, lng: document.getElementById('lng').value,
+    tz: document.getElementById('tz').value.trim(),
+    city: document.getElementById('city').value.trim() || 'Custom',
+    nation: document.getElementById('nation').value.trim() || 'Custom',
+    node: document.getElementById('node').value,
+    axis_aspects: document.getElementById('axis_aspects').value,
+    lilith: document.getElementById('lilith').value
+  };
+  return {
+    base: base, td: td, tt: tt, ty: tda[0], tm: tda[1], td_d: tda[2], th: tta[0], tmn: tta[1],
+    sy: sa[0], sm: sa[1], sd: sa[2], ey: ea[0], em: ea[1], ed: ea[2], ry: ra[0], rm: ra[1], rd: ra[2],
+    rtype: document.getElementById('rtype').value, hsys: document.getElementById('hsys').value,
+    ecl_year: document.getElementById('ecl_year').value, ecl_orb: document.getElementById('ecl_orb').value
+  };
+}
+
+function renderAspectsFiltered() {
+  var fEl = document.getElementById('aspFilter');
+  var oEl = document.getElementById('aspMaxOrb');
+  var aEl = document.getElementById('aspOnlyAxis');
+  var q = (fEl ? fEl.value : '').toLowerCase();
+  var maxOrb = parseFloat(oEl ? oEl.value : '99');
+  var onlyAxis = aEl ? aEl.checked : false;
+  var filtered = lastAspectsRows.filter(function(r) {
+    if (onlyAxis && !r[5]) return false;
+    if (parseFloat(r[3]) > maxOrb) return false;
+    if (q && (r[0] + ' ' + r[1] + ' ' + r[2]).toLowerCase().indexOf(q) === -1) return false;
+    return true;
+  });
+  document.getElementById('aspTblBox').innerHTML = makeTable(['Punkt 1', 'Aspekt', 'Punkt 2', 'Orb', 'Ruch', 'Oś'], filtered);
+}
+
+async function fetchTxt(url) {
+  var r = await fetch(url);
+  if (!r.ok) throw new Error(r.status + ': ' + (await r.text()));
+  return r.text();
+}
+
+function parseAspects(doc) {
+  return Array.from(doc.querySelectorAll('aspect')).map(function(a) {
+    return [
+      a.getAttribute('p1_name') || a.getAttribute('p1'),
+      a.getAttribute('type'),
+      a.getAttribute('p2_name') || a.getAttribute('p2'),
+      a.getAttribute('orb'),
+      a.getAttribute('movement') || '-',
+      a.getAttribute('axis') === 'true' ? 'axis' : ''
+    ];
+  });
+}
+
+async function runAll() {
+  var btn = document.getElementById('runBtn');
+  btn.disabled = true;
+  setStatus('Pobieram dane...');
+  try {
+    var p = buildParams();
+    var b = p.base;
+    var natalQ = qs(b);
+    var transitQ = qs(Object.assign({}, b, { ty: p.ty, tm: p.tm, td: p.td_d, th: p.th, tmn: p.tmn, hsys: p.hsys }));
+    var rangeQ = qs({ y:b.y, m:b.m, d:b.d, h:b.h, mn:b.mn, lat:b.lat, lng:b.lng, tz:b.tz, sy:p.sy, sm:p.sm, sd:p.sd, ey:p.ey, em:p.em, ed:p.ed, node:b.node, axis_aspects:b.axis_aspects, lilith:b.lilith });
+    var timQ = qs({ y:b.y, m:b.m, d:b.d, h:b.h, mn:b.mn, lat:b.lat, lng:b.lng, tz:b.tz, target_date:p.td, target_time:p.tt, node:b.node, axis_aspects:b.axis_aspects, lilith:b.lilith });
+    var retQ = qs(Object.assign({}, b, { ry:p.ry, rm:p.rm, rd:p.rd, rtype:p.rtype, hsys:p.hsys }));
+    var eclQ = qs({ start_year:p.ecl_year, count:4, orb:p.ecl_orb, y:b.y, m:b.m, d:b.d, h:b.h, mn:b.mn, lat:b.lat, lng:b.lng, tz:b.tz, node:b.node, axis_aspects:b.axis_aspects, lilith:b.lilith });
+
+    var b2d = document.getElementById('b_date2').value;
+    var b2t = document.getElementById('b_time2').value;
+    var lat2 = document.getElementById('lat2').value;
+    var lng2 = document.getElementById('lng2').value;
+    var tz2 = document.getElementById('tz2').value;
+    var relPromise = Promise.resolve(null);
+    if (b2d && b2t && lat2 && lng2 && tz2) {
+      var d2a = b2d.split('-').map(Number);
+      var t2a = b2t.split(':').map(Number);
+      relPromise = fetchTxt('/relationship?' + qs({
+        y1:b.y, m1:b.m, d1:b.d, h1:b.h, mn1:b.mn, lat1:b.lat, lng1:b.lng, tz1:b.tz, city1:b.city,
+        y2:d2a[0], m2:d2a[1], d2:d2a[2], h2:t2a[0], mn2:t2a[1], lat2:lat2, lng2:lng2, tz2:tz2,
+        city2: document.getElementById('city2').value || document.getElementById('b_name2').value || 'PersonB',
+        node:b.node, axis_aspects:b.axis_aspects, lilith:b.lilith
+      }));
+    }
+
+    var res = await Promise.all([
+      fetchTxt('/natal?' + natalQ),
+      fetchTxt('/transit?' + transitQ),
+      fetchTxt('/transit-range?' + rangeQ),
+      fetchTxt('/timing?' + timQ),
+      fetchTxt('/return?' + retQ),
+      fetchTxt('/eclipses?' + eclQ),
+      relPromise
+    ]);
+
+    var dp = new DOMParser();
+    var nDoc = dp.parseFromString(res[0], 'text/xml');
+    var sectEl = nDoc.querySelector('sect');
+    var lpEl = nDoc.querySelector('lunar_phase');
+    var nRows = Array.from(nDoc.querySelectorAll('planets > point, axes > point')).map(function(pt) {
+      var spd = pt.getAttribute('speed');
+      var spdS = spd ? spd + (pt.getAttribute('speed_type') === 'rotation' ? ' (rot)' : '') : '-';
+      var dig = pt.getAttribute('dignity');
+      return [
+        pt.getAttribute('name'), pt.getAttribute('sign'), pt.getAttribute('position') + '°', pt.getAttribute('abs_pos') + '°',
+        pt.getAttribute('motion') === 'retrograde' ? 'R' : 'D', spdS, pt.getAttribute('declination') || '-',
+        pt.getAttribute('natal_placidus_house'), pt.getAttribute('natal_whole_sign_house'), pt.getAttribute('natal_porphyry_house'),
+        dig ? dig + ' (' + pt.getAttribute('dignity_score') + ')' : '-',
+        pt.getAttribute('term_lord') || '-', pt.getAttribute('face_lord') || '-',
+        pt.getAttribute('in_sect') || '-', pt.getAttribute('hayz') || '-'
+      ];
+    });
+    document.getElementById('pane-natal').innerHTML =
+      '<p><span class="badge">Sekta: ' + esc(sectEl ? sectEl.textContent : '-') + '</span> <span class="badge">Faza: ' + esc(lpEl ? lpEl.getAttribute('name') : '-') + '</span></p>' +
+      makeTable(['Punkt','Znak','Stopień','Abs','Ruch','Prędkość','Dekl.','P','WS','O','Godność','Term','Twarz','In Sect','Hayz'], nRows);
+
+    var hSystems = {};
+    nDoc.querySelectorAll('house_systems > system').forEach(function(s) {
+      hSystems[s.getAttribute('name')] = Array.from(s.querySelectorAll('cusp')).map(function(c) {
+        return { sign:c.getAttribute('sign'), pos:c.getAttribute('position'), abs:c.getAttribute('abs_pos'), ruler:c.getAttribute('ruler') };
+      });
+    });
+    var hRows = [];
+    for (var i = 0; i < 12; i++) {
+      var pH = (hSystems.Placidus || [])[i], wH = (hSystems.WholeSign || [])[i], oH = (hSystems.Porphyry || [])[i];
+      hRows.push([
+        i+1,
+        pH ? pH.sign + ' ' + pH.pos + '° (' + pH.abs + '°)' : '-', pH ? pH.ruler : '-',
+        wH ? wH.sign + ' ' + wH.pos + '° (' + wH.abs + '°)' : '-', wH ? wH.ruler : '-',
+        oH ? oH.sign + ' ' + oH.pos + '° (' + oH.abs + '°)' : '-', oH ? oH.ruler : '-'
+      ]);
+    }
+    document.getElementById('pane-houses').innerHTML = makeTable(['Dom','Placidus','Władca P','Whole Sign','Władca WS','Porphyry','Władca O'], hRows);
+
+    var lRows = Array.from(nDoc.querySelectorAll('lots > lot')).map(function(l) {
+      return [
+        l.getAttribute('name'), l.getAttribute('sign'), l.getAttribute('position') + '°', l.getAttribute('abs_pos') + '°',
+        l.getAttribute('natal_placidus_house'), l.getAttribute('natal_whole_sign_house'), l.getAttribute('natal_porphyry_house'),
+        l.getAttribute('ruler'), l.getAttribute('term_lord'), l.getAttribute('formula')
+      ];
+    });
+    document.getElementById('pane-lots').innerHTML = makeTable(['Lot','Znak','Stopień','Abs','P','WS','O','Władca','Term','Formuła'], lRows);
+
+    lastAspectsRows = parseAspects(nDoc);
+    document.getElementById('pane-aspects').innerHTML =
+      '<div class="row" style="margin-bottom:8px;">' +
+      '<input id="aspFilter" placeholder="Filtruj planetę/aspekt..." style="max-width:220px;" oninput="renderAspectsFiltered()" />' +
+      '<label style="flex-direction:row;align-items:center;gap:5px;">Maks. orb <input id="aspMaxOrb" type="number" step="0.5" value="10" style="width:70px;" oninput="renderAspectsFiltered()" /></label>' +
+      '<label style="flex-direction:row;align-items:center;gap:5px;"><input id="aspOnlyAxis" type="checkbox" style="width:auto;" onchange="renderAspectsFiltered()" /> Tylko osiowe</label>' +
+      '</div><div id="aspTblBox"></div>';
+    renderAspectsFiltered();
+
+    document.getElementById('pane-timing').innerHTML = '<pre>' + esc(res[3]) + '</pre>';
+
+    var tDoc = dp.parseFromString(res[1], 'text/xml');
+    var tSubj = tDoc.querySelector('transit_subject, second_subject');
+    var tRows = tSubj ? Array.from(tSubj.querySelectorAll('planets > point, axes > point')).map(function(pt) {
+      return [
+        pt.getAttribute('name'), pt.getAttribute('sign'), pt.getAttribute('position') + '°', pt.getAttribute('abs_pos') + '°',
+        pt.getAttribute('motion') === 'retrograde' ? 'R' : 'D', pt.getAttribute('speed') || '-', pt.getAttribute('declination') || '-',
+        pt.getAttribute('transit_chart_house') || '-', pt.getAttribute('natal_placidus_house'), pt.getAttribute('natal_whole_sign_house'), pt.getAttribute('natal_porphyry_house')
+      ];
+    }) : [];
+    var taRows = parseAspects(tDoc);
+    document.getElementById('pane-transit').innerHTML =
+      '<h3>Niebo Tranzytowe (' + esc(p.td) + ' ' + esc(p.tt) + ')</h3>' +
+      makeTable(['Punkt','Znak','Stopień','Abs','Ruch','Prędkość','Dekl.','Tran H','Nat P','Nat WS','Nat O'], tRows) +
+      '<h3>Aspekty Tranzyt -> Natal (' + taRows.length + ')</h3>' +
+      makeTable(['Tranzyt','Aspekt','Natal','Orb','Ruch','Oś'], taRows) +
+      '<h3>Kulminacje (' + esc(document.getElementById('tr_start').value) + ' .. ' + esc(document.getElementById('tr_end').value) + ')</h3><pre>' + esc(res[2]) + '</pre>';
+
+    var rDoc = dp.parseFromString(res[4], 'text/xml');
+    var rSubj = rDoc.querySelector('return_subject, second_subject');
+    var rBd = rSubj ? rSubj.querySelector('birth_data') : null;
+    var rDt = rBd ? rBd.getAttribute('date') : '-';
+    var rRows = rSubj ? Array.from(rSubj.querySelectorAll('planets > point, axes > point')).map(function(pt) {
+      return [
+        pt.getAttribute('name'), pt.getAttribute('sign'), pt.getAttribute('position') + '°', pt.getAttribute('abs_pos') + '°',
+        pt.getAttribute('return_chart_house') || '-', pt.getAttribute('natal_placidus_house'), pt.getAttribute('natal_whole_sign_house'), pt.getAttribute('natal_porphyry_house')
+      ];
+    }) : [];
+    var raRows = parseAspects(rDoc);
+    document.getElementById('pane-return').innerHTML =
+      '<h3>' + esc(p.rtype) + ' Return (' + esc(rDt) + ')</h3>' +
+      makeTable(['Punkt','Znak','Stopień','Abs','Ret H','Nat P','Nat WS','Nat O'], rRows) +
+      '<h3>Aspekty Return -> Natal</h3>' +
+      makeTable(['Zwrot','Aspekt','Natal','Orb','Ruch','Oś'], raRows) +
+      '<h3>Zaćmienia</h3><pre>' + esc(res[5]) + '</pre>';
+
+    document.getElementById('pane-rel').innerHTML = res[6]
+      ? '<pre>' + esc(res[6]) + '</pre>'
+      : '<p style="color:var(--muted)">Uzupełnij dane Osoby B powyżej, aby policzyć Synastrię, Kompozyt i Davisona.</p>';
+
+    setStatus('Gotowe');
+  } catch (e) {
+    setStatus('Błąd: ' + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function buildReportUrl() {
+  var p = buildParams();
+  var q = Object.assign({}, p.base, {
+    target_date: p.td, target_time: p.tt, sy: p.sy, sm: p.sm, sd: p.sd, ey: p.ey, em: p.em, ed: p.ed,
+    ry: p.ry, rm: p.rm, rd: p.rd, rtype: p.rtype, hsys: p.hsys, eclipse_year: p.ecl_year, orb: p.ecl_orb, sections: 'all'
+  });
+  var b2d = document.getElementById('b_date2').value;
+  var b2t = document.getElementById('b_time2').value;
+  var lat2 = document.getElementById('lat2').value;
+  var lng2 = document.getElementById('lng2').value;
+  var tz2 = document.getElementById('tz2').value;
+  if (b2d && b2t && lat2 && lng2 && tz2) {
+    var d2a = b2d.split('-').map(Number);
+    var t2a = b2t.split(':').map(Number);
+    Object.assign(q, { y2:d2a[0], m2:d2a[1], d2:d2a[2], h2:t2a[0], mn2:t2a[1], lat2:lat2, lng2:lng2, tz2:tz2, city2:document.getElementById('city2').value || 'PersonB' });
+  }
+  return '/report?' + qs(q);
+}
+
+function openReportUrl() { window.open(buildReportUrl(), '_blank'); }
+
+async function copyTextSafe(txt) {
+  try { await navigator.clipboard.writeText(txt); }
+  catch (e) {
+    var ta = document.createElement('textarea');
+    ta.value = txt; document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); document.body.removeChild(ta);
+  }
+}
+
+async function copyReportMarkdown() {
+  setStatus('Generuję raport Markdown...');
+  try {
+    var txt = await fetchTxt(buildReportUrl());
+    await copyTextSafe(txt);
+    setStatus('Skopiowano cały raport Markdown (' + txt.length + ' zn.)!');
+  } catch (e) { setStatus('Błąd kopiowania: ' + e.message); }
+}
+
+async function copyActivePane() {
+  var active = document.querySelector('.pane.active');
+  if (!active) return;
+  var out = [];
+  active.querySelectorAll('h3, p').forEach(function(el){ out.push(el.textContent.trim()); });
+  active.querySelectorAll('table').forEach(function(tbl){
+    var rows = Array.from(tbl.querySelectorAll('tr')).map(function(tr){
+      return Array.from(tr.children).map(function(td){ return td.textContent.trim(); });
+    });
+    if (rows.length) {
+      out.push('| ' + rows[0].join(' | ') + ' |');
+      out.push('| ' + rows[0].map(function(){ return '---'; }).join(' | ') + ' |');
+      rows.slice(1).forEach(function(r){ out.push('| ' + r.join(' | ') + ' |'); });
+      out.push('');
+    }
+  });
+  active.querySelectorAll('pre').forEach(function(pre){ out.push(pre.textContent); });
+  var txt = out.join('\n').trim();
+  await copyTextSafe(txt);
+  setStatus('Skopiowano zakładkę (' + txt.length + ' zn.)!');
+}
+
+initDefaults();
+</script>
+</body>
+</html>
