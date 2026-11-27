@@ -33,17 +33,24 @@ app = FastAPI(title="Astro Raw Data API (Hellenistic + Modern)")
 TROPICAL_YEAR_DAYS = 365.2422
 FIRDARIA_JULIAN_YEAR_DAYS = 365.25
 
-# 28 active points: 10 planets + Mean & True Nodes + Lilith + Chiron + Pholus + 4 asteroids + Fortune/Spirit + Vertex + 4 angles
-FULL_POINTS = [
+BASE_PLANETS = [
     "Sun", "Moon", "Mercury", "Venus", "Mars",
     "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto",
-    "True_North_Lunar_Node", "True_South_Lunar_Node",
-    "Mean_North_Lunar_Node", "Mean_South_Lunar_Node",
-    "True_Lilith", "Chiron", "Pholus",
+]
+MINOR_AND_LOTS = [
+    "Chiron", "Pholus",
     "Ceres", "Pallas", "Juno", "Vesta",
     "Pars_Fortunae", "Pars_Spiritus", "Vertex",
-    "Ascendant", "Medium_Coeli", "Descendant", "Imum_Coeli",
 ]
+ALL_4_AXES = ["Ascendant", "Medium_Coeli", "Descendant", "Imum_Coeli"]
+PRIMARY_AXES = ["Ascendant", "Medium_Coeli"]
+
+AXIS_NAMES = {"Ascendant", "Descendant", "Medium_Coeli", "Imum_Coeli"}
+SECONDARY_AXIS_NAMES = {"Descendant", "Imum_Coeli"}
+TRUE_NODE_NAMES = {"True_North_Lunar_Node", "True_South_Lunar_Node"}
+MEAN_NODE_NAMES = {"Mean_North_Lunar_Node", "Mean_South_Lunar_Node"}
+SOUTH_NODE_NAMES = {"True_South_Lunar_Node", "Mean_South_Lunar_Node"}
+CLASSICAL_7 = ("Sun", "Moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn")
 
 FULL_ASPECTS = [
     {"name": "conjunction", "orb": 10},
@@ -75,11 +82,11 @@ HOUSE_ATTRS = [
     "ninth_house", "tenth_house", "eleventh_house", "twelfth_house",
 ]
 
-AXIS_NAMES = {"Ascendant", "Descendant", "Medium_Coeli", "Imum_Coeli"}
-SECONDARY_AXIS_NAMES = {"Descendant", "Imum_Coeli"}
-TRUE_NODE_NAMES = {"True_North_Lunar_Node", "True_South_Lunar_Node"}
-MEAN_NODE_NAMES = {"Mean_North_Lunar_Node", "Mean_South_Lunar_Node"}
-CLASSICAL_7 = ("Sun", "Moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn")
+HOUSE_NAMES = {
+    1: "First_House", 2: "Second_House", 3: "Third_House", 4: "Fourth_House",
+    5: "Fifth_House", 6: "Sixth_House", 7: "Seventh_House", 8: "Eighth_House",
+    9: "Ninth_House", 10: "Tenth_House", 11: "Eleventh_House", 12: "Twelfth_House",
+}
 
 HSYS_LABEL = {
     "P": "Placidus", "W": "Whole Sign", "O": "Porphyry",
@@ -166,11 +173,22 @@ def hsys_label(code: Optional[str]) -> str:
     return HSYS_LABEL.get(c, c)
 
 
+def hsys_slug(code: Optional[str]) -> str:
+    return hsys_label(code).lower().replace(" ", "_")
+
+
 def validate_node_mode(node: str) -> str:
     n = (node or "true").strip().lower()
     if n not in ("true", "mean", "both"):
         raise HTTPException(status_code=400, detail="Parameter 'node' must be 'true', 'mean', or 'both'.")
     return n
+
+
+def validate_lilith_mode(lilith: str) -> str:
+    l = (lilith or "true").strip().lower()
+    if l not in ("true", "mean", "both"):
+        raise HTTPException(status_code=400, detail="Parameter 'lilith' must be 'true', 'mean', or 'both'.")
+    return l
 
 
 def validate_axis_mode(axis_aspects: str) -> str:
@@ -214,16 +232,48 @@ def resolve_target_datetime(
     return d_str, base_dt
 
 
+def get_effective_points(
+    node: str = "true",
+    lilith: str = "true",
+    south_nodes: bool = False,
+    axis_aspects: str = "primary",
+    for_aspects: bool = False,
+) -> list[str]:
+    pts = list(BASE_PLANETS)
+    if lilith in ("true", "both"):
+        pts.append("True_Lilith")
+    if lilith in ("mean", "both"):
+        pts.append("Mean_Lilith")
+    pts.extend(MINOR_AND_LOTS)
+
+    if node in ("true", "both"):
+        pts.append("True_North_Lunar_Node")
+        if south_nodes:
+            pts.append("True_South_Lunar_Node")
+    if node in ("mean", "both"):
+        pts.append("Mean_North_Lunar_Node")
+        if south_nodes:
+            pts.append("Mean_South_Lunar_Node")
+
+    if for_aspects and axis_aspects == "primary":
+        pts.extend(PRIMARY_AXES)
+    else:
+        pts.extend(ALL_4_AXES)
+    return pts
+
+
 def make_subj(
     name: str, y: int, m: int, d: int, h: int, mn: int,
     lat: float, lng: float, tz: str,
     city: str = "Custom", nation: str = "Custom",
     hsys: str = "P",
+    active_points: Optional[list[str]] = None,
 ):
     validate_tz(tz)
     city_c = (city or "Custom").strip() or "Custom"
     nation_c = (nation or "Custom").strip() or "Custom"
     hsys_c = (hsys or "P").strip().upper()
+    pts = active_points or get_effective_points(node="true", lilith="true", south_nodes=False, axis_aspects="all")
     try:
         return AstrologicalSubjectFactory.from_birth_data(
             name, y, m, d, h, mn,
@@ -234,7 +284,7 @@ def make_subj(
             tz_str=tz,
             online=False,
             houses_system_identifier=hsys_c,
-            active_points=FULL_POINTS,
+            active_points=pts,
             calculate_dignities=True,
         )
     except Exception as e:
@@ -307,14 +357,34 @@ def get_placidus_cusps(subj, y: int, m: int, d: int, h: int, mn: int, lat: float
     return [getattr(p_subj, a).abs_pos for a in HOUSE_ATTRS]
 
 
-def should_keep_aspect(p1: str, p2: str, node: str = "true", axis_aspects: str = "primary") -> bool:
+def should_keep_point_in_tree(
+    pname: str, node: str = "true", south_nodes: bool = False, lilith: str = "true"
+) -> bool:
+    if not south_nodes and pname in SOUTH_NODE_NAMES:
+        return False
+    if node == "true" and pname in MEAN_NODE_NAMES:
+        return False
+    if node == "mean" and pname in TRUE_NODE_NAMES:
+        return False
+    if lilith == "true" and pname == "Mean_Lilith":
+        return False
+    if lilith == "mean" and pname == "True_Lilith":
+        return False
+    return True
+
+
+def should_keep_aspect(
+    p1: str, p2: str,
+    node: str = "true", axis_aspects: str = "primary",
+    south_nodes: bool = False, lilith: str = "true",
+) -> bool:
     if p1 in AXIS_NAMES and p2 in AXIS_NAMES:
         return False
     if axis_aspects == "primary" and (p1 in SECONDARY_AXIS_NAMES or p2 in SECONDARY_AXIS_NAMES):
         return False
-    if node == "true" and (p1 in MEAN_NODE_NAMES or p2 in MEAN_NODE_NAMES):
+    if not should_keep_point_in_tree(p1, node=node, south_nodes=south_nodes, lilith=lilith):
         return False
-    if node == "mean" and (p1 in TRUE_NODE_NAMES or p2 in TRUE_NODE_NAMES):
+    if not should_keep_point_in_tree(p2, node=node, south_nodes=south_nodes, lilith=lilith):
         return False
     return True
 
@@ -355,7 +425,6 @@ def eval_classical_dignity(planet: str, abs_pos: float, is_diurnal: bool, sun_po
         flags.append("fall")
         score -= 4
 
-    # "peregrine" only when planet has no real dignity or debility at all
     dignity_label = "|".join(flags) if flags else "peregrine"
 
     if planet in ("Sun", "Jupiter", "Saturn"):
@@ -428,19 +497,33 @@ def compute_17_lots(subj, plac_cusps: list[float], por_cusps: list[float]) -> li
     out = []
     for name, val, formula in raw_lots:
         _, sgn, deg = sign_and_deg(val)
+        hp = house_for_deg(val, plac_cusps)
+        hw = whole_sign_house(val, asc)
+        ho = house_for_deg(val, por_cusps)
         out.append({
             "name": name,
             "sign": SIGN_FULL[sgn],
             "position": f"{deg:.2f}",
             "abs_pos": f"{val:.2f}",
-            "placidus_house": str(house_for_deg(val, plac_cusps)),
-            "whole_sign_house": str(whole_sign_house(val, asc)),
-            "porphyry_house": str(house_for_deg(val, por_cusps)),
+            "natal_placidus_house": str(hp),
+            "natal_placidus_house_name": HOUSE_NAMES[hp],
+            "natal_whole_sign_house": str(hw),
+            "natal_whole_sign_house_name": HOUSE_NAMES[hw],
+            "natal_porphyry_house": str(ho),
+            "natal_porphyry_house_name": HOUSE_NAMES[ho],
             "ruler": DOMICILE[sgn],
             "term_lord": get_egyptian_term_lord(sgn, deg),
             "formula": formula,
         })
     return out
+
+
+def own_house_for_subject(val: float, subj, own_cusps: list[float], hsys_code: str) -> int:
+    if hsys_code == "W":
+        return whole_sign_house(val, subj.ascendant.abs_pos)
+    if hsys_code == "O":
+        return house_for_deg(val, porphyry_cusps(subj.ascendant.abs_pos, subj.medium_coeli.abs_pos))
+    return house_for_deg(val, own_cusps)
 
 
 def enrich_chart_element(
@@ -454,6 +537,9 @@ def enrich_chart_element(
     role: str = "normal",
     overlay_subj=None,
     overlay_plac: Optional[list[float]] = None,
+    node: str = "true",
+    south_nodes: bool = False,
+    lilith: str = "true",
 ):
     is_day_val = getattr(subj, "is_diurnal", None)
     asc = subj.ascendant.abs_pos
@@ -461,9 +547,13 @@ def enrich_chart_element(
     sun_pos = subj.sun.abs_pos
     por_cusps = porphyry_cusps(asc, mc)
     ws_cusps = whole_sign_cusps(asc)
+    code = (hsys_code or getattr(subj, "houses_system_identifier", None) or "P").strip().upper()
+    own_cusps = [getattr(subj, a).abs_pos for a in HOUSE_ATTRS]
 
-    ov_asc = overlay_subj.ascendant.abs_pos if overlay_subj is not None else None
-    ov_por = porphyry_cusps(ov_asc, overlay_subj.medium_coeli.abs_pos) if overlay_subj is not None else None
+    ov_asc = overlay_subj.ascendant.abs_pos if overlay_subj is not None else asc
+    ov_mc = overlay_subj.medium_coeli.abs_pos if overlay_subj is not None else mc
+    ov_plac = overlay_plac if overlay_plac is not None else plac_cusps
+    ov_por = porphyry_cusps(ov_asc, ov_mc)
 
     bd_el = chart_el.find("birth_data")
     if bd_el is not None:
@@ -474,8 +564,9 @@ def enrich_chart_element(
 
     cfg_el = chart_el.find("config")
     if cfg_el is not None:
-        code = hsys_code or getattr(subj, "houses_system_identifier", None) or "P"
         cfg_el.set("house_system", hsys_label(code))
+        if role in ("normal", "transit", "return"):
+            cfg_el.set("natal_house_systems", "placidus,whole_sign")
 
     if is_day_val is not None:
         is_day = bool(is_day_val)
@@ -483,15 +574,16 @@ def enrich_chart_element(
         for i, child in enumerate(list(chart_el)):
             if child.tag in ("birth_data", "config"):
                 insert_idx = i + 1
-        sect_el = ET.Element("sect")
-        sect_el.text = "day" if is_day else "night"
-        diurnal_el = ET.Element("is_diurnal")
-        diurnal_el.text = "true" if is_day else "false"
-        slight_el = ET.Element("sect_light")
-        slight_el.text = "Sun" if is_day else "Moon"
-        chart_el.insert(insert_idx, slight_el)
-        chart_el.insert(insert_idx, diurnal_el)
-        chart_el.insert(insert_idx, sect_el)
+        if chart_el.find("sect") is None:
+            sect_el = ET.Element("sect")
+            sect_el.text = "day" if is_day else "night"
+            diurnal_el = ET.Element("is_diurnal")
+            diurnal_el.text = "true" if is_day else "false"
+            slight_el = ET.Element("sect_light")
+            slight_el.text = "Sun" if is_day else "Moon"
+            chart_el.insert(insert_idx, slight_el)
+            chart_el.insert(insert_idx, diurnal_el)
+            chart_el.insert(insert_idx, sect_el)
     else:
         is_day = True
 
@@ -499,31 +591,67 @@ def enrich_chart_element(
         cont = chart_el.find(container_name)
         if cont is None:
             continue
-        for pt in cont.findall("point"):
+        for pt in list(cont.findall("point")):
             pname = pt.get("name", "")
+            if not should_keep_point_in_tree(pname, node=node, south_nodes=south_nodes, lilith=lilith):
+                cont.remove(pt)
+                continue
+
             if "speed" in pt.attrib:
                 pt.set("speed_type", "rotation" if pname in AXIS_NAMES else "orbital")
+
             abs_str = pt.get("abs_pos")
             if abs_str is None:
                 continue
             val = float(abs_str)
 
-            if role == "transit" and overlay_subj is not None and overlay_plac is not None:
-                orig_h = pt.attrib.pop("house", None)
-                if orig_h is not None:
-                    pt.set("transit_chart_house", orig_h)
+            # Remove bare 'house' on all points (P2 + P3)
+            pt.attrib.pop("house", None)
+
+            if role == "transit" and overlay_subj is not None:
+                t_own = own_house_for_subject(val, subj, own_cusps, code)
+                pt.set("transit_chart_house", str(t_own))
+                pt.set("transit_chart_house_name", HOUSE_NAMES[t_own])
+                pt.set("transit_chart_house_system", hsys_slug(code))
                 pt.set("transit_chart_whole_sign_house", str(whole_sign_house(val, asc)))
-                pt.set("natal_placidus_house", str(house_for_deg(val, overlay_plac)))
-                pt.set("natal_whole_sign_house", str(whole_sign_house(val, ov_asc)))
-                pt.set("natal_porphyry_house", str(house_for_deg(val, ov_por)))
+                np_h = house_for_deg(val, ov_plac)
+                nws_h = whole_sign_house(val, ov_asc)
+                npor_h = house_for_deg(val, ov_por)
+                pt.set("natal_placidus_house", str(np_h))
+                pt.set("natal_placidus_house_name", HOUSE_NAMES[np_h])
+                pt.set("natal_whole_sign_house", str(nws_h))
+                pt.set("natal_whole_sign_house_name", HOUSE_NAMES[nws_h])
+                pt.set("natal_porphyry_house", str(npor_h))
+                pt.set("natal_porphyry_house_name", HOUSE_NAMES[npor_h])
+            elif role == "return" and overlay_subj is not None:
+                r_own = own_house_for_subject(val, subj, own_cusps, code)
+                pt.set("return_chart_house", str(r_own))
+                pt.set("return_chart_house_name", HOUSE_NAMES[r_own])
+                pt.set("return_chart_house_system", hsys_slug(code))
+                pt.set("return_chart_whole_sign_house", str(whole_sign_house(val, asc)))
+                np_h = house_for_deg(val, ov_plac)
+                nws_h = whole_sign_house(val, ov_asc)
+                npor_h = house_for_deg(val, ov_por)
+                pt.set("natal_placidus_house", str(np_h))
+                pt.set("natal_placidus_house_name", HOUSE_NAMES[np_h])
+                pt.set("natal_whole_sign_house", str(nws_h))
+                pt.set("natal_whole_sign_house_name", HOUSE_NAMES[nws_h])
+                pt.set("natal_porphyry_house", str(npor_h))
+                pt.set("natal_porphyry_house_name", HOUSE_NAMES[npor_h])
             else:
-                pt.set("placidus_house", str(house_for_deg(val, plac_cusps)))
-                pt.set("whole_sign_house", str(whole_sign_house(val, asc)))
-                pt.set("porphyry_house", str(house_for_deg(val, por_cusps)))
-                if role == "return" and overlay_subj is not None and overlay_plac is not None:
-                    pt.set("natal_placidus_house", str(house_for_deg(val, overlay_plac)))
-                    pt.set("natal_whole_sign_house", str(whole_sign_house(val, ov_asc)))
-                    pt.set("natal_porphyry_house", str(house_for_deg(val, ov_por)))
+                own_h = own_house_for_subject(val, subj, own_cusps, code)
+                pt.set("own_chart_house", str(own_h))
+                pt.set("own_chart_house_name", HOUSE_NAMES[own_h])
+                pt.set("own_chart_house_system", hsys_slug(code))
+                np_h = house_for_deg(val, plac_cusps)
+                nws_h = whole_sign_house(val, asc)
+                npor_h = house_for_deg(val, por_cusps)
+                pt.set("natal_placidus_house", str(np_h))
+                pt.set("natal_placidus_house_name", HOUSE_NAMES[np_h])
+                pt.set("natal_whole_sign_house", str(nws_h))
+                pt.set("natal_whole_sign_house_name", HOUSE_NAMES[nws_h])
+                pt.set("natal_porphyry_house", str(npor_h))
+                pt.set("natal_porphyry_house_name", HOUSE_NAMES[npor_h])
 
             if include_full_traditional:
                 idx, sgn, deg = sign_and_deg(val)
@@ -542,9 +670,9 @@ def enrich_chart_element(
                 _, sgn, deg = sign_and_deg(c_val)
                 ET.SubElement(
                     sys_node, "cusp",
-                    house=str(h_idx), sign=SIGN_FULL[sgn],
-                    position=f"{deg:.2f}", abs_pos=f"{c_val:.2f}",
-                    ruler=DOMICILE[sgn],
+                    house=str(h_idx), house_name=HOUSE_NAMES[h_idx],
+                    sign=SIGN_FULL[sgn], position=f"{deg:.2f}",
+                    abs_pos=f"{c_val:.2f}", ruler=DOMICILE[sgn],
                 )
         chart_el.append(hs_el)
 
@@ -556,7 +684,95 @@ def enrich_chart_element(
             chart_el.append(lots_el)
 
 
-def filter_xml_aspects(root: ET.Element, node: str = "true", axis_aspects: str = "primary"):
+def lookup_point_abs_pos(subj, pname: str) -> Optional[float]:
+    if not pname:
+        return None
+    key = pname.strip().lower().replace(" ", "_")
+    obj = getattr(subj, key, None)
+    if obj is None:
+        return None
+    return getattr(obj, "abs_pos", None)
+
+
+def enrich_house_overlay(
+    root: ET.Element,
+    subj1, plac1: list[float], hsys1: str,
+    subj2, plac2: list[float], hsys2: str,
+    node: str = "true", south_nodes: bool = False, lilith: str = "true",
+    is_transit: bool = False,
+):
+    ov_el = root.find("house_overlay")
+    if ov_el is None:
+        ov_el = root.find("house_comparison")
+    if ov_el is None:
+        return
+
+    asc1 = subj1.ascendant.abs_pos
+    asc2 = subj2.ascendant.abs_pos
+
+    for section_name, owner_subj, owner_plac, owner_asc, owner_hsys, target_subj, target_plac, target_asc, target_hsys, is_sec_in_first in (
+        ("first_points_in_second", subj1, plac1, asc1, hsys1, subj2, plac2, asc2, hsys2, False),
+        ("second_points_in_first", subj2, plac2, asc2, hsys2, subj1, plac1, asc1, hsys1, True),
+    ):
+        sec_el = ov_el.find(section_name)
+        if sec_el is None:
+            continue
+        for pih in list(sec_el):
+            pname = pih.get("point_name") or pih.get("name") or pih.get("point") or ""
+            if not should_keep_point_in_tree(pname, node=node, south_nodes=south_nodes, lilith=lilith):
+                sec_el.remove(pih)
+                continue
+
+            val = lookup_point_abs_pos(owner_subj, pname)
+            if val is None:
+                continue
+
+            pih.attrib.pop("owner_house", None)
+            pih.attrib.pop("owner_house_number", None)
+
+            if is_sec_in_first:
+                # Owner = second (transit/return), Projected into = first (natal: Placidus + Whole Sign)
+                ow_h = own_house_for_subject(val, owner_subj, owner_plac, owner_hsys)
+                proj_p = house_for_deg(val, target_plac)
+                proj_ws = whole_sign_house(val, target_asc)
+                ow_np = house_for_deg(val, target_plac)
+
+                if is_transit:
+                    pih.set("owner_transit_house", str(ow_h))
+                else:
+                    pih.set("owner_return_house", str(ow_h))
+                pih.set("owner_natal_placidus_house", str(ow_np))
+                pih.set("owner_natal_whole_sign_house", str(proj_ws))
+                pih.set("owner_house_name", HOUSE_NAMES[ow_h])
+                pih.set("owner_house_system", hsys_slug(owner_hsys))
+
+                pih.set("projected_house", str(proj_p))
+                pih.set("projected_house_name", HOUSE_NAMES[proj_p])
+                pih.set("projected_house_system", hsys_slug(target_hsys))
+                pih.set("projected_whole_sign_house", str(proj_ws))
+                pih.set("projected_whole_sign_house_name", HOUSE_NAMES[proj_ws])
+            else:
+                # Owner = first (natal), Projected into = second (transit/return in target_hsys)
+                ow_p = house_for_deg(val, owner_plac)
+                ow_ws = whole_sign_house(val, owner_asc)
+                proj_h = own_house_for_subject(val, target_subj, target_plac, target_hsys)
+                proj_ws = whole_sign_house(val, target_asc)
+
+                pih.set("owner_natal_placidus_house", str(ow_p))
+                pih.set("owner_natal_whole_sign_house", str(ow_ws))
+                pih.set("owner_house_name", HOUSE_NAMES[ow_p])
+
+                pih.set("projected_house", str(proj_h))
+                pih.set("projected_house_name", HOUSE_NAMES[proj_h])
+                pih.set("projected_house_system", hsys_slug(target_hsys))
+                pih.set("projected_whole_sign_house", str(proj_ws))
+                pih.set("projected_whole_sign_house_name", HOUSE_NAMES[proj_ws])
+
+
+def filter_xml_aspects(
+    root: ET.Element, node: str = "true", axis_aspects: str = "primary",
+    south_nodes: bool = False, lilith: str = "true",
+):
     asp_el = root.find("aspects")
     if asp_el is None:
         return
@@ -564,7 +780,9 @@ def filter_xml_aspects(root: ET.Element, node: str = "true", axis_aspects: str =
     for a in list(asp_el.findall("aspect")):
         p1 = a.get("p1", "")
         p2 = a.get("p2", "")
-        if should_keep_aspect(p1, p2, node=node, axis_aspects=axis_aspects):
+        if should_keep_aspect(p1, p2, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith):
+            if p1 in AXIS_NAMES or p2 in AXIS_NAMES:
+                a.set("axis", "true")
             kept.append(a)
         else:
             asp_el.remove(a)
@@ -577,36 +795,47 @@ def enrich_xml(
     include_full_traditional: bool = True,
     node: str = "true",
     axis_aspects: str = "primary",
+    south_nodes: bool = False,
+    lilith: str = "true",
+    effective_aspect_points: Optional[list[str]] = None,
 ) -> str:
     root = ET.fromstring(xml_str)
-    if root.tag == "chart":
-        m = subjects_with_meta[0]
-        enrich_chart_element(
-            root, m["subj"], m["plac"],
-            include_full_traditional=include_full_traditional,
-            hsys_code=m.get("hsys"),
-            force_city=m.get("city"),
-            force_nation=m.get("nation"),
-            role=m.get("role", "normal"),
-            overlay_subj=m.get("overlay_subj"),
-            overlay_plac=m.get("overlay_plac"),
+    subject_els = [el for el in root.iter() if el.find("planets") is not None]
+
+    for idx, chart_el in enumerate(subject_els):
+        if idx < len(subjects_with_meta):
+            m = subjects_with_meta[idx]
+            enrich_chart_element(
+                chart_el, m["subj"], m["plac"],
+                include_full_traditional=include_full_traditional,
+                hsys_code=m.get("hsys"),
+                force_city=m.get("city"),
+                force_nation=m.get("nation"),
+                role=m.get("role", "normal"),
+                overlay_subj=m.get("overlay_subj"),
+                overlay_plac=m.get("overlay_plac"),
+                node=node,
+                south_nodes=south_nodes,
+                lilith=lilith,
+            )
+
+    if len(subjects_with_meta) == 2:
+        m1, m2 = subjects_with_meta[0], subjects_with_meta[1]
+        enrich_house_overlay(
+            root,
+            m1["subj"], m1["plac"], m1.get("hsys", "P"),
+            m2["subj"], m2["plac"], m2.get("hsys", "P"),
+            node=node, south_nodes=south_nodes, lilith=lilith,
+            is_transit=(m2.get("role") == "transit"),
         )
-    else:
-        charts = root.findall("chart")
-        for idx, chart_el in enumerate(charts):
-            if idx < len(subjects_with_meta):
-                m = subjects_with_meta[idx]
-                enrich_chart_element(
-                    chart_el, m["subj"], m["plac"],
-                    include_full_traditional=include_full_traditional,
-                    hsys_code=m.get("hsys"),
-                    force_city=m.get("city"),
-                    force_nation=m.get("nation"),
-                    role=m.get("role", "normal"),
-                    overlay_subj=m.get("overlay_subj"),
-                    overlay_plac=m.get("overlay_plac"),
-                )
-        filter_xml_aspects(root, node=node, axis_aspects=axis_aspects)
+
+    if root.tag != "chart":
+        filter_xml_aspects(root, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith)
+        if effective_aspect_points is not None:
+            ap_el = root.find("active_points")
+            if ap_el is not None:
+                ap_el.text = ", ".join(effective_aspect_points)
+
     ET.indent(root, space="  ")
     return ET.tostring(root, encoding="unicode")
 
@@ -627,17 +856,20 @@ def format_any_aspects(
     title: str = "ASPECTS",
     node: str = "true",
     axis_aspects: str = "primary",
+    south_nodes: bool = False,
+    lilith: str = "true",
     overlap_keys: Optional[set[tuple[str, str, str]]] = None,
 ) -> str:
     lines = [f"=== {title} ==="]
     count = 0
     for a in aspects or []:
         p1, p2, asp, orb, mv = extract_aspect_tuple(a)
-        if not should_keep_aspect(p1, p2, node=node, axis_aspects=axis_aspects):
+        if not should_keep_aspect(p1, p2, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith):
             continue
         mv_s = f", {mv}" if mv else ""
+        ax_s = " [axis]" if (p1 in AXIS_NAMES or p2 in AXIS_NAMES) else ""
         ov_s = " [also_in_progression]" if (overlap_keys and (p1, p2, asp.lower()) in overlap_keys) else ""
-        lines.append(f"{p1} {asp} {p2} (orb {orb:.2f}°{mv_s}){ov_s}")
+        lines.append(f"{p1} {asp} {p2} (orb {orb:.2f}°{mv_s}){ax_s}{ov_s}")
         count += 1
     if count == 0:
         lines.append("None")
@@ -828,27 +1060,32 @@ def compute_progressions_bundle(natal_s, target_date: str):
     return SecondaryProgressionFactory.compute_full(natal_s, target_iso_utc_datetime=iso_utc)
 
 
-def run_progressions(natal_s, target_date: str, node: str = "true", axis_aspects: str = "primary", sp=None) -> str:
+def run_progressions(
+    natal_s, target_date: str, node: str = "true", axis_aspects: str = "primary",
+    south_nodes: bool = False, lilith: str = "true", sp=None,
+) -> str:
     sp = sp or compute_progressions_bundle(natal_s, target_date)
     prog_s = sp.progressed_subject
     plac = [getattr(prog_s, a).abs_pos for a in HOUSE_ATTRS]
     xml_out = enrich_xml(
         to_context(prog_s),
-        [{"subj": prog_s, "plac": plac, "hsys": getattr(prog_s, "houses_system_identifier", "P")}],
+        [{"subj": prog_s, "plac": plac, "hsys": getattr(prog_s, "houses_system_identifier", "P"), "role": "normal"}],
         include_full_traditional=False,
-        node=node,
-        axis_aspects=axis_aspects,
+        node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith,
     )
     asp_txt = format_any_aspects(
         sp.progressed_to_natal_aspects, "PROGRESSED-TO-NATAL ASPECTS",
-        node=node, axis_aspects=axis_aspects,
+        node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith,
     )
     ing = [f"{p.name}: {p.natal_sign} -> {p.progressed_sign}" for p in getattr(sp, "progressed_points", []) if getattr(p, "sign_changed", False)]
     ing_txt = "Sign changes: " + (", ".join(ing) if ing else "None")
     return xml_out + "\n\n" + ing_txt + "\n\n" + asp_txt
 
 
-def run_solar_arc(natal_s, target_date: str, node: str = "true", axis_aspects: str = "primary", sp=None) -> str:
+def run_solar_arc(
+    natal_s, target_date: str, node: str = "true", axis_aspects: str = "primary",
+    south_nodes: bool = False, lilith: str = "true", sp=None,
+) -> str:
     iso_utc = f"{target_date}T12:00:00Z"
     sa = SolarArcFactory.compute(natal_s, target_iso_utc_datetime=iso_utc)
     if sp is None:
@@ -856,12 +1093,14 @@ def run_solar_arc(natal_s, target_date: str, node: str = "true", axis_aspects: s
     prog_keys = set()
     for a in getattr(sp, "progressed_to_natal_aspects", []) or []:
         p1, p2, asp, _, _ = extract_aspect_tuple(a)
-        if should_keep_aspect(p1, p2, node=node, axis_aspects=axis_aspects):
+        if should_keep_aspect(p1, p2, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith):
             prog_keys.add((p1, p2, asp.lower()))
 
     lines = [f"Target date: {target_date} | Solar Arc: {sa.solar_arc:.4f}° (overlapping aspects tagged [also_in_progression])"]
     for dp in sa.directed_points:
         dname = getattr(dp, "name", None) or getattr(dp, "point", "?")
+        if not should_keep_point_in_tree(str(dname), node=node, south_nodes=south_nodes, lilith=lilith):
+            continue
         sc = " [SIGN CHANGE]" if getattr(dp, "sign_changed", False) else ""
         nsgn = getattr(dp, "natal_sign", "-")
         dsgn = getattr(dp, "directed_sign", "-")
@@ -872,7 +1111,7 @@ def run_solar_arc(natal_s, target_date: str, node: str = "true", axis_aspects: s
     lines.append(
         format_any_aspects(
             sa.directed_to_natal_aspects, "DIRECTED-TO-NATAL ASPECTS",
-            node=node, axis_aspects=axis_aspects, overlap_keys=prog_keys,
+            node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith, overlap_keys=prog_keys,
         )
     )
     return "\n".join(lines)
@@ -882,6 +1121,7 @@ def run_directions(
     natal_s, birth_local: datetime, approx_age: float,
     rate_key: str = "ptolemy", include_converse: bool = True,
     node: str = "true", axis_aspects: str = "primary",
+    south_nodes: bool = False, lilith: str = "true",
 ) -> str:
     if rate_key not in ("ptolemy", "naibod"):
         raise HTTPException(status_code=400, detail="rate_key must be 'ptolemy' or 'naibod'.")
@@ -890,14 +1130,18 @@ def run_directions(
     )
 
     def keep_pd(x):
-        return should_keep_aspect(str(x.promissor), str(x.significator), node=node, axis_aspects=axis_aspects)
+        return should_keep_aspect(
+            str(x.promissor), str(x.significator),
+            node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith,
+        )
 
     direct = [x for x in pds if not x.is_converse and (approx_age - 3.0) <= x.direction_years <= (approx_age + 5.0) and keep_pd(x)]
     converse = [x for x in pds if x.is_converse and (approx_age - 3.0) <= x.direction_years <= (approx_age + 5.0) and keep_pd(x)]
 
     def fmt_pd(x):
         dt_iso = (birth_local + timedelta(days=x.direction_years * TROPICAL_YEAR_DAYS)).strftime("%Y-%m-%d")
-        return f"  age {x.direction_years:.2f}y (arc {x.arc:.2f}°) -> {dt_iso}: {x.promissor} {x.aspect} {x.significator}"
+        ax_s = " [axis]" if (str(x.promissor) in AXIS_NAMES or str(x.significator) in AXIS_NAMES) else ""
+        return f"  age {x.direction_years:.2f}y (arc {x.arc:.2f}°) -> {dt_iso}: {x.promissor} {x.aspect} {x.significator}{ax_s}"
 
     lines = [f"Method: Placidus Semi-Arc | rate_key={rate_key} (1y={TROPICAL_YEAR_DAYS}d) | window around age {approx_age:.1f} (-3y..+5y)"]
     lines.append("-- DIRECT --")
@@ -922,23 +1166,32 @@ def natal(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
     city: str = "Custom", nation: str = "Custom", hsys: str = "P",
     node: str = "true", axis_aspects: str = "primary",
+    lilith: str = "true", south_nodes: bool = False,
 ):
     node_c = validate_node_mode(node)
     axis_c = validate_axis_mode(axis_aspects)
+    lilith_c = validate_lilith_mode(lilith)
     city_c = (city or "Custom").strip() or "Custom"
     nation_c = (nation or "Custom").strip() or "Custom"
     hsys_c = (hsys or "P").strip().upper()
-    subj = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, city=city_c, nation=nation_c, hsys=hsys_c)
+
+    subj_pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects="all", for_aspects=False)
+    asp_pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects=axis_c, for_aspects=True)
+
+    subj = make_subj(
+        "Natal", y, m, d, h, mn, lat, lng, tz,
+        city=city_c, nation=nation_c, hsys=hsys_c, active_points=subj_pts,
+    )
     plac_cusps = get_placidus_cusps(subj, y, m, d, h, mn, lat, lng, tz)
     chart = ChartDataFactory.create_natal_chart_data(
-        subj, active_points=FULL_POINTS, active_aspects=FULL_ASPECTS
+        subj, active_points=asp_pts, active_aspects=FULL_ASPECTS
     )
     return enrich_xml(
         to_context(chart),
-        [{"subj": subj, "plac": plac_cusps, "hsys": hsys_c, "city": city_c, "nation": nation_c}],
+        [{"subj": subj, "plac": plac_cusps, "hsys": hsys_c, "city": city_c, "nation": nation_c, "role": "normal"}],
         include_full_traditional=True,
-        node=node_c,
-        axis_aspects=axis_c,
+        node=node_c, axis_aspects=axis_c, south_nodes=south_nodes, lilith=lilith_c,
+        effective_aspect_points=asp_pts,
     )
 
 
@@ -947,13 +1200,17 @@ def transit(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
     ty: Optional[int] = None, tm: Optional[int] = None, td: Optional[int] = None,
     th: Optional[int] = None, tmn: Optional[int] = None,
-    city: str = "Custom", nation: str = "Custom",
+    city: str = "Custom", nation: str = "Custom", hsys: str = "P",
     node: str = "true", axis_aspects: str = "primary",
+    lilith: str = "true", south_nodes: bool = False,
 ):
     node_c = validate_node_mode(node)
     axis_c = validate_axis_mode(axis_aspects)
+    lilith_c = validate_lilith_mode(lilith)
     city_c = (city or "Custom").strip() or "Custom"
     nation_c = (nation or "Custom").strip() or "Custom"
+    t_hsys = (hsys or "P").strip().upper()
+
     tz_info = validate_tz(tz)
     now = datetime.now(tz_info)
     ty = ty if ty is not None else now.year
@@ -962,26 +1219,36 @@ def transit(
     th = th if th is not None else now.hour
     tmn = tmn if tmn is not None else now.minute
 
-    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, city=city_c, nation=nation_c)
-    trans_s = make_subj("Transit", ty, tm, td, th, tmn, lat, lng, tz, city=city_c, nation=nation_c)
+    subj_pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects="all", for_aspects=False)
+    asp_pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects=axis_c, for_aspects=True)
+
+    # Natal ALWAYS in Placidus + Whole Sign overlay (P4)
+    natal_s = make_subj(
+        "Natal", y, m, d, h, mn, lat, lng, tz,
+        city=city_c, nation=nation_c, hsys="P", active_points=subj_pts,
+    )
+    trans_s = make_subj(
+        "Transit", ty, tm, td, th, tmn, lat, lng, tz,
+        city=city_c, nation=nation_c, hsys=t_hsys, active_points=subj_pts,
+    )
     plac_n = [getattr(natal_s, a).abs_pos for a in HOUSE_ATTRS]
-    plac_t = [getattr(trans_s, a).abs_pos for a in HOUSE_ATTRS]
+    cusps_t = [getattr(trans_s, a).abs_pos for a in HOUSE_ATTRS]
 
     chart = ChartDataFactory.create_transit_chart_data(
-        natal_s, trans_s, active_points=FULL_POINTS, active_aspects=TRANSIT_ASPECTS
+        natal_s, trans_s, active_points=asp_pts, active_aspects=TRANSIT_ASPECTS
     )
     return enrich_xml(
         to_context(chart),
         [
             {"subj": natal_s, "plac": plac_n, "hsys": "P", "city": city_c, "nation": nation_c, "role": "normal"},
             {
-                "subj": trans_s, "plac": plac_t, "hsys": "P", "city": city_c, "nation": nation_c,
+                "subj": trans_s, "plac": cusps_t, "hsys": t_hsys, "city": city_c, "nation": nation_c,
                 "role": "transit", "overlay_subj": natal_s, "overlay_plac": plac_n,
             },
         ],
         include_full_traditional=False,
-        node=node_c,
-        axis_aspects=axis_c,
+        node=node_c, axis_aspects=axis_c, south_nodes=south_nodes, lilith=lilith_c,
+        effective_aspect_points=asp_pts,
     )
 
 
@@ -990,10 +1257,12 @@ def transit_range(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
     sy: int, sm: int, sd: int, ey: int, em: int, ed: int,
     node: str = "true", axis_aspects: str = "primary",
+    lilith: str = "true", south_nodes: bool = False,
 ):
     validate_tz(tz)
     node_c = validate_node_mode(node)
     axis_c = validate_axis_mode(axis_aspects)
+    lilith_c = validate_lilith_mode(lilith)
     try:
         start_dt = datetime(sy, sm, sd)
         end_dt = datetime(ey, em, ed)
@@ -1004,27 +1273,31 @@ def transit_range(
     if span_days < 0 or span_days > 366:
         raise HTTPException(status_code=400, detail="Range must be between 0 and 366 days.")
 
-    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz)
+    subj_pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects="all", for_aspects=False)
+    asp_pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects=axis_c, for_aspects=True)
+
+    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, active_points=subj_pts)
     step_type = "hours" if span_days <= 45 else "days"
     step = 6 if span_days <= 45 else 1
 
     ephem = EphemerisDataFactory(
         start_datetime=start_dt, end_datetime=end_dt,
         step_type=step_type, step=step,
-        lat=lat, lng=lng, tz_str=tz, active_points=FULL_POINTS,
+        lat=lat, lng=lng, tz_str=tz, active_points=asp_pts,
     )
     pts = ephem.get_ephemeris_data_as_astrological_subjects()
     factory = TransitsTimeRangeFactory(
-        natal_s, pts, active_points=FULL_POINTS, active_aspects=TRANSIT_ASPECTS
+        natal_s, pts, active_points=asp_pts, active_aspects=TRANSIT_ASPECTS
     )
     res = factory.get_transit_events(refine_exact_moments=True)
 
     lines = [f"=== EXACT TRANSIT EVENTS ({sy:04d}-{sm:02d}-{sd:02d} .. {ey:04d}-{em:02d}-{ed:02d}, tz={tz}, node={node_c}, axis_aspects={axis_c}) ==="]
     for ev in res.events:
-        if should_keep_aspect(ev.p1_name, ev.p2_name, node=node_c, axis_aspects=axis_c):
+        if should_keep_aspect(ev.p1_name, ev.p2_name, node=node_c, axis_aspects=axis_c, south_nodes=south_nodes, lilith=lilith_c):
+            ax_s = " [axis]" if (ev.p1_name in AXIS_NAMES or ev.p2_name in AXIS_NAMES) else ""
             lines.append(
                 f"{ev.p1_name} {ev.aspect} {ev.p2_name} | exact={ev.exact_moment} | "
-                f"min_orb={ev.min_orb:.3f}° | window={ev.applying_start}..{ev.separating_end}"
+                f"min_orb={ev.min_orb:.3f}° | window={ev.applying_start}..{ev.separating_end}{ax_s}"
             )
     return "\n".join(lines) if len(lines) > 1 else "No transit events in range."
 
@@ -1066,26 +1339,32 @@ def timing_zr(
 def timing_progressions(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
     target_date: Optional[str] = None, node: str = "true", axis_aspects: str = "primary",
+    lilith: str = "true", south_nodes: bool = False,
 ):
     tz_info = validate_tz(tz)
     node_c = validate_node_mode(node)
     axis_c = validate_axis_mode(axis_aspects)
+    lilith_c = validate_lilith_mode(lilith)
     t_str, _ = resolve_target_datetime(target_date, None, tz_info)
-    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz)
-    return run_progressions(natal_s, t_str, node=node_c, axis_aspects=axis_c)
+    pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects=axis_c, for_aspects=False)
+    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, active_points=pts)
+    return run_progressions(natal_s, t_str, node=node_c, axis_aspects=axis_c, south_nodes=south_nodes, lilith=lilith_c)
 
 
 @app.get("/timing/solar-arc", response_class=PlainTextResponse)
 def timing_solar_arc(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
     target_date: Optional[str] = None, node: str = "true", axis_aspects: str = "primary",
+    lilith: str = "true", south_nodes: bool = False,
 ):
     tz_info = validate_tz(tz)
     node_c = validate_node_mode(node)
     axis_c = validate_axis_mode(axis_aspects)
+    lilith_c = validate_lilith_mode(lilith)
     t_str, _ = resolve_target_datetime(target_date, None, tz_info)
-    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz)
-    return run_solar_arc(natal_s, t_str, node=node_c, axis_aspects=axis_c)
+    pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects=axis_c, for_aspects=False)
+    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, active_points=pts)
+    return run_solar_arc(natal_s, t_str, node=node_c, axis_aspects=axis_c, south_nodes=south_nodes, lilith=lilith_c)
 
 
 @app.get("/timing/directions", response_class=PlainTextResponse)
@@ -1093,17 +1372,21 @@ def timing_directions(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
     target_date: Optional[str] = None, rate_key: str = "ptolemy",
     include_converse: bool = True, node: str = "true", axis_aspects: str = "primary",
+    lilith: str = "true", south_nodes: bool = False,
 ):
     tz_info = validate_tz(tz)
     node_c = validate_node_mode(node)
     axis_c = validate_axis_mode(axis_aspects)
+    lilith_c = validate_lilith_mode(lilith)
     _, t_dt = resolve_target_datetime(target_date, None, tz_info)
     birth_local = datetime(y, m, d, h, mn)
     approx_age = max(0.0, (t_dt - datetime(y, m, d)).days / TROPICAL_YEAR_DAYS)
-    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz)
+    pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects=axis_c, for_aspects=False)
+    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, active_points=pts)
     return run_directions(
         natal_s, birth_local, approx_age, rate_key=rate_key,
         include_converse=include_converse, node=node_c, axis_aspects=axis_c,
+        south_nodes=south_nodes, lilith=lilith_c,
     )
 
 
@@ -1112,14 +1395,17 @@ def timing(
     y: int, m: int, d: int, h: int, mn: int, lat: float, lng: float, tz: str,
     target_date: Optional[str] = None, target_time: Optional[str] = None,
     l1_limit: int = 0, node: str = "true", axis_aspects: str = "primary",
+    lilith: str = "true", south_nodes: bool = False,
 ):
     tz_info = validate_tz(tz)
     node_c = validate_node_mode(node)
     axis_c = validate_axis_mode(axis_aspects)
+    lilith_c = validate_lilith_mode(lilith)
     t_str, t_dt = resolve_target_datetime(target_date, target_time, tz_info)
     birth_local = datetime(y, m, d, h, mn)
     approx_age = max(0.0, (t_dt - datetime(y, m, d)).days / TROPICAL_YEAR_DAYS)
-    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz)
+    pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects=axis_c, for_aspects=False)
+    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, active_points=pts)
 
     sp_cached = None
     try:
@@ -1132,9 +1418,9 @@ def timing(
         ("ANNUAL PROFECTIONS (WHOLE SIGN)", lambda: run_profections(y, m, d, h, mn, lat, lng, tz, t_str)),
         ("FIRDARIA", lambda: run_firdaria(natal_s, t_str)),
         ("ZODIACAL RELEASING", lambda: run_zr(natal_s, y, m, d, t_dt, t_str, lot="both", l1_limit=l1_limit)),
-        ("SECONDARY PROGRESSIONS", lambda: run_progressions(natal_s, t_str, node=node_c, axis_aspects=axis_c, sp=sp_cached)),
-        ("SOLAR ARC", lambda: run_solar_arc(natal_s, t_str, node=node_c, axis_aspects=axis_c, sp=sp_cached)),
-        ("PRIMARY DIRECTIONS", lambda: run_directions(natal_s, birth_local, approx_age, node=node_c, axis_aspects=axis_c)),
+        ("SECONDARY PROGRESSIONS", lambda: run_progressions(natal_s, t_str, node=node_c, axis_aspects=axis_c, south_nodes=south_nodes, lilith=lilith_c, sp=sp_cached)),
+        ("SOLAR ARC", lambda: run_solar_arc(natal_s, t_str, node=node_c, axis_aspects=axis_c, south_nodes=south_nodes, lilith=lilith_c, sp=sp_cached)),
+        ("PRIMARY DIRECTIONS", lambda: run_directions(natal_s, birth_local, approx_age, node=node_c, axis_aspects=axis_c, south_nodes=south_nodes, lilith=lilith_c)),
     ]:
         try:
             blocks.append(f"=== {title} ===\n" + fn())
@@ -1149,18 +1435,26 @@ def planetary_return(
     ry: int, rm: int, rd: int, rtype: str = "Solar",
     city: str = "Custom", nation: str = "Custom", hsys: str = "P",
     node: str = "true", axis_aspects: str = "primary",
+    lilith: str = "true", south_nodes: bool = False,
 ):
     validate_tz(tz)
     node_c = validate_node_mode(node)
     axis_c = validate_axis_mode(axis_aspects)
+    lilith_c = validate_lilith_mode(lilith)
     city_c = (city or "Custom").strip() or "Custom"
     nation_c = (nation or "Custom").strip() or "Custom"
-    hsys_c = (hsys or "P").strip().upper()
+    r_hsys = (hsys or "P").strip().upper()
     rtype_clean = rtype.strip().capitalize()
     if rtype_clean not in ("Solar", "Lunar"):
         raise HTTPException(status_code=400, detail="rtype must be 'Solar' or 'Lunar'.")
 
-    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, city=city_c, nation=nation_c, hsys=hsys_c)
+    subj_pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects="all", for_aspects=False)
+    asp_pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects=axis_c, for_aspects=True)
+
+    natal_s = make_subj(
+        "Natal", y, m, d, h, mn, lat, lng, tz,
+        city=city_c, nation=nation_c, hsys=r_hsys, active_points=subj_pts,
+    )
     rf = PlanetaryReturnFactory(
         natal_s, city=city_c, nation=nation_c, lng=lng, lat=lat, tz_str=tz,
         online=False, calculate_dignities=True,
@@ -1170,26 +1464,26 @@ def planetary_return(
     ret_s.nation = nation_c
 
     plac_n = get_placidus_cusps(natal_s, y, m, d, h, mn, lat, lng, tz)
-    plac_r = [getattr(ret_s, a).abs_pos for a in HOUSE_ATTRS]
+    cusps_r = [getattr(ret_s, a).abs_pos for a in HOUSE_ATTRS]
     chart = ChartDataFactory.create_return_chart_data(
         natal_subject=natal_s,
         return_subject=ret_s,
         include_house_comparison=True,
-        active_points=FULL_POINTS,
+        active_points=asp_pts,
         active_aspects=REL_ASPECTS,
     )
     return enrich_xml(
         to_context(chart),
         [
-            {"subj": natal_s, "plac": plac_n, "hsys": hsys_c, "city": city_c, "nation": nation_c, "role": "normal"},
+            {"subj": natal_s, "plac": plac_n, "hsys": "P", "city": city_c, "nation": nation_c, "role": "normal"},
             {
-                "subj": ret_s, "plac": plac_r, "hsys": hsys_c, "city": city_c, "nation": nation_c,
+                "subj": ret_s, "plac": cusps_r, "hsys": r_hsys, "city": city_c, "nation": nation_c,
                 "role": "return", "overlay_subj": natal_s, "overlay_plac": plac_n,
             },
         ],
         include_full_traditional=False,
-        node=node_c,
-        axis_aspects=axis_c,
+        node=node_c, axis_aspects=axis_c, south_nodes=south_nodes, lilith=lilith_c,
+        effective_aspect_points=asp_pts,
     )
 
 
@@ -1199,21 +1493,26 @@ def relationship(
     y2: int, m2: int, d2: int, h2: int, mn2: int, lat2: float, lng2: float, tz2: str,
     city1: str = "PersonA", city2: str = "PersonB",
     node: str = "true", axis_aspects: str = "primary",
+    lilith: str = "true", south_nodes: bool = False,
 ):
     validate_tz(tz1)
     validate_tz(tz2)
     node_c = validate_node_mode(node)
     axis_c = validate_axis_mode(axis_aspects)
+    lilith_c = validate_lilith_mode(lilith)
     c1 = (city1 or "PersonA").strip() or "PersonA"
     c2 = (city2 or "PersonB").strip() or "PersonB"
 
-    a = make_subj("PersonA", y1, m1, d1, h1, mn1, lat1, lng1, tz1, city=c1)
-    b = make_subj("PersonB", y2, m2, d2, h2, mn2, lat2, lng2, tz2, city=c2)
+    subj_pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects="all", for_aspects=False)
+    asp_pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects=axis_c, for_aspects=True)
+
+    a = make_subj("PersonA", y1, m1, d1, h1, mn1, lat1, lng1, tz1, city=c1, active_points=subj_pts)
+    b = make_subj("PersonB", y2, m2, d2, h2, mn2, lat2, lng2, tz2, city=c2, active_points=subj_pts)
     plac_a = [getattr(a, attr).abs_pos for attr in HOUSE_ATTRS]
     plac_b = [getattr(b, attr).abs_pos for attr in HOUSE_ATTRS]
 
     syn = ChartDataFactory.create_synastry_chart_data(
-        a, b, active_points=FULL_POINTS, active_aspects=REL_ASPECTS
+        a, b, active_points=asp_pts, active_aspects=REL_ASPECTS
     )
     comp_f = CompositeSubjectFactory(a, b, house_anchor="auto")
     mid_s = comp_f.get_midpoint_composite_subject_model()
@@ -1222,10 +1521,10 @@ def relationship(
     plac_d = [getattr(dav_s, attr).abs_pos for attr in HOUSE_ATTRS]
 
     mid = ChartDataFactory.create_composite_chart_data(
-        mid_s, active_points=FULL_POINTS, active_aspects=REL_ASPECTS
+        mid_s, active_points=asp_pts, active_aspects=REL_ASPECTS
     )
     dav = ChartDataFactory.create_composite_chart_data(
-        dav_s, active_points=FULL_POINTS, active_aspects=REL_ASPECTS
+        dav_s, active_points=asp_pts, active_aspects=REL_ASPECTS
     )
 
     return (
@@ -1233,28 +1532,28 @@ def relationship(
         + enrich_xml(
             to_context(syn),
             [
-                {"subj": a, "plac": plac_a, "hsys": "P", "city": c1, "nation": "Custom"},
-                {"subj": b, "plac": plac_b, "hsys": "P", "city": c2, "nation": "Custom"},
+                {"subj": a, "plac": plac_a, "hsys": "P", "city": c1, "nation": "Custom", "role": "normal"},
+                {"subj": b, "plac": plac_b, "hsys": "P", "city": c2, "nation": "Custom", "role": "normal"},
             ],
             include_full_traditional=False,
-            node=node_c,
-            axis_aspects=axis_c,
+            node=node_c, axis_aspects=axis_c, south_nodes=south_nodes, lilith=lilith_c,
+            effective_aspect_points=asp_pts,
         )
         + "\n\n=== MIDPOINT COMPOSITE ===\n"
         + enrich_xml(
             to_context(mid),
-            [{"subj": mid_s, "plac": plac_m, "hsys": "P"}],
+            [{"subj": mid_s, "plac": plac_m, "hsys": "P", "role": "normal"}],
             include_full_traditional=False,
-            node=node_c,
-            axis_aspects=axis_c,
+            node=node_c, axis_aspects=axis_c, south_nodes=south_nodes, lilith=lilith_c,
+            effective_aspect_points=asp_pts,
         )
         + "\n\n=== DAVISON ===\n"
         + enrich_xml(
             to_context(dav),
-            [{"subj": dav_s, "plac": plac_d, "hsys": "P"}],
+            [{"subj": dav_s, "plac": plac_d, "hsys": "P", "role": "normal"}],
             include_full_traditional=False,
-            node=node_c,
-            axis_aspects=axis_c,
+            node=node_c, axis_aspects=axis_c, south_nodes=south_nodes, lilith=lilith_c,
+            effective_aspect_points=asp_pts,
         )
     )
 
@@ -1274,6 +1573,8 @@ def eclipses(
     tz: Optional[str] = None,
     node: str = "true",
     axis_aspects: str = "primary",
+    lilith: str = "true",
+    south_nodes: bool = False,
 ):
     res = EclipseFactory.search_global(start_year=start_year, count=count)
     if all(v is None for v in (y, m, d, h, mn, lat, lng, tz)):
@@ -1287,7 +1588,9 @@ def eclipses(
     validate_tz(tz)
     node_c = validate_node_mode(node)
     axis_c = validate_axis_mode(axis_aspects)
-    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz)
+    lilith_c = validate_lilith_mode(lilith)
+    asp_pts = get_effective_points(node=node_c, lilith=lilith_c, south_nodes=south_nodes, axis_aspects=axis_c, for_aspects=True)
+    natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, active_points=asp_pts)
     plac_cusps = [getattr(natal_s, attr).abs_pos for attr in HOUSE_ATTRS]
     asc = natal_s.ascendant.abs_pos
     por_cusps = porphyry_cusps(asc, natal_s.medium_coeli.abs_pos)
@@ -1317,11 +1620,11 @@ def eclipses(
             h_info = f"House[P:{hp}/WS:{hw}/O:{ho}]"
         lines.append(f"{dt} | {kind} ({etype}) | {sgn} {deg:.2f}° (abs {lon:.2f}°) | Saros {saros} | {h_info}")
         hits = []
-        for pt in FULL_POINTS:
+        for pt in asp_pts:
             obj = getattr(natal_s, pt.lower(), None)
             if obj is None:
                 continue
-            if not should_keep_aspect(obj.name, "Eclipse", node=node_c, axis_aspects=axis_c):
+            if not should_keep_aspect(obj.name, "Eclipse", node=node_c, axis_aspects=axis_c, south_nodes=south_nodes, lilith=lilith_c):
                 continue
             pdeg = getattr(obj, "abs_pos", None)
             if pdeg is None:
@@ -1334,7 +1637,8 @@ def eclipses(
         hits.sort(key=lambda x: x[0])
         if hits:
             for d_orb, aname, pname in hits:
-                lines.append(f"  - {aname} {pname} (orb {d_orb:.2f}°)")
+                ax_s = " [axis]" if pname in AXIS_NAMES else ""
+                lines.append(f"  - {aname} {pname} (orb {d_orb:.2f}°){ax_s}")
         else:
             lines.append("  - No natal aspects within orb")
     return "\n".join(lines)
