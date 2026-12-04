@@ -1003,6 +1003,11 @@ def md_aspect_rows(
         p1, p2, asp, orb, mv = extract_aspect_tuple(a)
         o1, o2 = getattr(a, "p1_owner", ""), getattr(a, "p2_owner", "")
         c1, c2 = canon_point_name(p1), canon_point_name(p2)
+
+        # POPRAWKA: W Kerykeion c1 to natal, c2 to tranzyt. Odwracamy, by Tranzyt był ZAWSZE w 1. kolumnie:
+        if is_transit:
+            c1, c2 = c2, c1
+
         if is_dropped_transit_aspect(c1, c2, o1, o2, is_transit=is_transit):
             continue
         if not should_keep_aspect(c1, c2, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith):
