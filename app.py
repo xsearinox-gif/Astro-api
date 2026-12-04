@@ -678,17 +678,25 @@ def filter_xml_aspects(
 
     for asp_el in containers:
         kept = []
-        for a in list(asp_el.findall("aspect")):
+for a in list(asp_el.findall("aspect")):
             raw_p1 = a.get("p1") or a.get("p1_name") or a.get("point_a") or a.get("first_point") or a.get("point1") or ""
             raw_p2 = a.get("p2") or a.get("p2_name") or a.get("point_b") or a.get("second_point") or a.get("point2") or ""
             o1, o2 = (a.get("p1_owner") or "").strip(), (a.get("p2_owner") or "").strip()
             p1, p2 = canon_point_name(raw_p1), canon_point_name(raw_p2)
+
+            # POPRAWKA: w XML-u tranzytu p1 staje się ZAWSZE planetą tranzytującą:
+            if is_transit:
+                p1, p2 = p2, p1
+                o1, o2 = "Transit", "Natal"
+
             if is_dropped_transit_aspect(p1, p2, o1, o2, is_transit=is_transit):
                 asp_el.remove(a)
                 continue
             if should_keep_aspect(p1, p2, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith):
                 a.set("p1", p1); a.set("p2", p2)
                 a.set("p1_name", p1); a.set("p2_name", p2)
+                if is_transit:
+                    a.set("p1_owner", o1); a.set("p2_owner", o2)
                 if p1 in AXIS_NAMES or p2 in AXIS_NAMES:
                     a.set("axis", "true")
                 kept.append(a)
@@ -745,23 +753,25 @@ def extract_aspect_tuple(a) -> tuple[str, str, str, float, str]:
 def format_any_aspects(
     aspects, title: str = "ASPECTS", node: str = "true", axis_aspects: str = "primary",
     south_nodes: bool = False, lilith: str = "true", overlap_keys: Optional[set[tuple[str, str, str]]] = None,
+    is_transit: bool = False,
 ) -> str:
     lines = [f"=== {title} ==="]
     count = 0
     for a in aspects or []:
         p1, p2, asp, orb, mv = extract_aspect_tuple(a)
+        if is_transit:
+            p1, p2 = p2, p1
         if not should_keep_aspect(p1, p2, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith):
             continue
         c1, c2 = canon_point_name(p1), canon_point_name(p2)
         mv_s = f", {mv}" if mv else ""
         ax_s = " [axis]" if (c1 in AXIS_NAMES or c2 in AXIS_NAMES) else ""
         ov_s = " [also_in_progression]" if (overlap_keys and (p1, p2, asp.lower()) in overlap_keys) else ""
-        lines.append(f"{p1} {asp} {p2} (orb {orb:.2f}°{mv_s}){ax_s}{ov_s}")
+        lines.append(f"{c1} {asp} {c2} (orb {orb:.2f}°{mv_s}){ax_s}{ov_s}")
         count += 1
     if count == 0:
         lines.append("None")
     return "\n".join(lines)
-
 
 def is_peak_sign(sign: str, fortune_sign: str) -> bool:
     return (SIGNS.index(sign) - SIGNS.index(fortune_sign)) % 12 in ANGULAR_OFFSETS
