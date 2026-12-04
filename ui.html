@@ -13,8 +13,10 @@
   .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:12px; }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:8px; }
   label { display:flex; flex-direction:column; font-size:0.78rem; color:var(--muted); gap:3px; }
+  label.chk { flex-direction:row; align-items:center; gap:6px; font-size:0.86rem; color:var(--text); cursor:pointer; }
   input, select { background:#0c0f15; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 8px; font-size:0.9rem; width:100%; }
-  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px; }
+  input[type="checkbox"] { width:auto; accent-color:var(--accent); }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:8px; }
   button { background:var(--accent); color:#fff; border:0; border-radius:7px; padding:9px 14px; font-weight:600; font-size:0.9rem; cursor:pointer; }
   button.sec { background:#263044; color:var(--text); }
   button.ok { background:#0f766e; }
@@ -72,14 +74,19 @@
         <label>Godzina docelowa<input id="t_time" type="time" /></label>
         <label>Zakres tranzytów od<input id="tr_start" type="date" /></label>
         <label>Zakres tranzytów do<input id="tr_end" type="date" /></label>
-        <label>Return od daty<input id="ret_date" type="date" /></label>
-        <label>Typ zwrotu<select id="rtype"><option value="Solar">Solar</option><option value="Lunar">Lunar</option></select></label>
+        <label>Solar Return od<input id="ret_date" type="date" /></label>
+        <label>Lunar Return od<input id="lret_date" type="date" /></label>
         <label>System domów (tranzyt/return)<select id="hsys"><option value="P">Placidus (P)</option><option value="W">Whole Sign (W)</option><option value="O">Porphyry (O)</option></select></label>
         <label>Zaćmienia od roku<input id="ecl_year" type="number" value="2026" /></label>
         <label>Orb zaćmień (°)<input id="ecl_orb" type="number" step="0.5" value="3.0" /></label>
         <label>Węzeł w aspektach<select id="node"><option value="true">True</option><option value="mean">Mean</option><option value="both">Both</option></select></label>
         <label>Osie w aspektach<select id="axis_aspects"><option value="primary">ASC + MC</option><option value="all">Wszystkie 4</option></select></label>
         <label>Lilith<select id="lilith"><option value="true">True</option><option value="mean">Mean</option><option value="both">Both</option></select></label>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <span style="font-size:0.8rem;color:var(--muted);">Dołącz zwroty:</span>
+        <label class="chk"><input id="ret_solar" type="checkbox" checked /> Solar Return</label>
+        <label class="chk"><input id="ret_lunar" type="checkbox" /> Lunar Return</label>
       </div>
     </details>
 
@@ -156,6 +163,10 @@ function initDefaults() {
 function syncReturnDefaultDate() {
   var bd = document.getElementById('b_date').value;
   var td = document.getElementById('t_date').value;
+  if (td) {
+    var tParts = td.split('-');
+    document.getElementById('lret_date').value = tParts[0] + '-' + tParts[1] + '-01';
+  }
   if (!bd || !td) return;
   var parts = bd.split('-').map(Number);
   var ty = Number(td.split('-')[0]);
@@ -165,6 +176,7 @@ function syncReturnDefaultDate() {
   document.getElementById('ret_date').value = ref.getFullYear() + '-' + pad2(ref.getMonth()+1) + '-' + pad2(ref.getDate());
 }
 document.getElementById('b_date').addEventListener('change', syncReturnDefaultDate);
+document.getElementById('t_date').addEventListener('change', syncReturnDefaultDate);
 
 function showTab(id, btn) {
   document.querySelectorAll('.pane').forEach(function(p){ p.classList.remove('active'); });
@@ -276,6 +288,7 @@ function buildParams() {
   var sa = document.getElementById('tr_start').value.split('-').map(Number);
   var ea = document.getElementById('tr_end').value.split('-').map(Number);
   var ra = document.getElementById('ret_date').value.split('-').map(Number);
+  var lra = document.getElementById('lret_date').value.split('-').map(Number);
   var base = {
     y: bd[0], m: bd[1], d: bd[2], h: bt[0], mn: bt[1],
     lat: document.getElementById('lat').value, lng: document.getElementById('lng').value,
@@ -288,8 +301,11 @@ function buildParams() {
   };
   return {
     base: base, td: td, tt: tt, ty: tda[0], tm: tda[1], td_d: tda[2], th: tta[0], tmn: tta[1],
-    sy: sa[0], sm: sa[1], sd: sa[2], ey: ea[0], em: ea[1], ed: ea[2], ry: ra[0], rm: ra[1], rd: ra[2],
-    rtype: document.getElementById('rtype').value, hsys: document.getElementById('hsys').value,
+    sy: sa[0], sm: sa[1], sd: sa[2], ey: ea[0], em: ea[1], ed: ea[2],
+    ry: ra[0], rm: ra[1], rd: ra[2], lry: lra[0], lrm: lra[1], lrd: lra[2],
+    retSolar: document.getElementById('ret_solar').checked,
+    retLunar: document.getElementById('ret_lunar').checked,
+    hsys: document.getElementById('hsys').value,
     ecl_year: document.getElementById('ecl_year').value, ecl_orb: document.getElementById('ecl_orb').value
   };
 }
@@ -329,6 +345,24 @@ function parseAspects(doc) {
   });
 }
 
+function renderReturnBlock(label, xmlText) {
+  var rDoc = new DOMParser().parseFromString(xmlText, 'text/xml');
+  var rSubj = rDoc.querySelector('return_subject, second_subject');
+  var rBd = rSubj ? rSubj.querySelector('birth_data') : null;
+  var rDt = rBd ? rBd.getAttribute('date') : '-';
+  var rRows = rSubj ? Array.from(rSubj.querySelectorAll('planets > point, axes > point')).map(function(pt) {
+    return [
+      pt.getAttribute('name'), pt.getAttribute('sign'), pt.getAttribute('position') + '°', pt.getAttribute('abs_pos') + '°',
+      pt.getAttribute('return_chart_house') || '-', pt.getAttribute('natal_placidus_house'), pt.getAttribute('natal_whole_sign_house'), pt.getAttribute('natal_porphyry_house')
+    ];
+  }) : [];
+  var raRows = parseAspects(rDoc);
+  return '<h3>' + esc(label) + ' Return (' + esc(rDt) + ')</h3>' +
+    makeTable(['Punkt','Znak','Stopień','Abs','Ret H','Nat P','Nat WS','Nat O'], rRows) +
+    '<h4>Aspekty ' + esc(label) + ' Return -&gt; Natal (' + raRows.length + ')</h4>' +
+    makeTable(['Zwrot','Aspekt','Natal','Orb','Ruch','Oś'], raRows);
+}
+
 async function runAll() {
   var btn = document.getElementById('runBtn');
   btn.disabled = true;
@@ -340,8 +374,10 @@ async function runAll() {
     var transitQ = qs(Object.assign({}, b, { ty: p.ty, tm: p.tm, td: p.td_d, th: p.th, tmn: p.tmn, hsys: p.hsys }));
     var rangeQ = qs({ y:b.y, m:b.m, d:b.d, h:b.h, mn:b.mn, lat:b.lat, lng:b.lng, tz:b.tz, sy:p.sy, sm:p.sm, sd:p.sd, ey:p.ey, em:p.em, ed:p.ed, node:b.node, axis_aspects:b.axis_aspects, lilith:b.lilith });
     var timQ = qs({ y:b.y, m:b.m, d:b.d, h:b.h, mn:b.mn, lat:b.lat, lng:b.lng, tz:b.tz, target_date:p.td, target_time:p.tt, node:b.node, axis_aspects:b.axis_aspects, lilith:b.lilith });
-    var retQ = qs(Object.assign({}, b, { ry:p.ry, rm:p.rm, rd:p.rd, rtype:p.rtype, hsys:p.hsys }));
     var eclQ = qs({ start_year:p.ecl_year, count:4, orb:p.ecl_orb, y:b.y, m:b.m, d:b.d, h:b.h, mn:b.mn, lat:b.lat, lng:b.lng, tz:b.tz, node:b.node, axis_aspects:b.axis_aspects, lilith:b.lilith });
+
+    var retSolarP = p.retSolar ? fetchTxt('/return?' + qs(Object.assign({}, b, { ry:p.ry, rm:p.rm, rd:p.rd, rtype:'Solar', hsys:p.hsys }))) : Promise.resolve(null);
+    var retLunarP = p.retLunar ? fetchTxt('/return?' + qs(Object.assign({}, b, { ry:p.lry, rm:p.lrm, rd:p.lrd, rtype:'Lunar', hsys:p.hsys }))) : Promise.resolve(null);
 
     var b2d = document.getElementById('b_date2').value;
     var b2t = document.getElementById('b_time2').value;
@@ -365,7 +401,8 @@ async function runAll() {
       fetchTxt('/transit?' + transitQ),
       fetchTxt('/transit-range?' + rangeQ),
       fetchTxt('/timing?' + timQ),
-      fetchTxt('/return?' + retQ),
+      retSolarP,
+      retLunarP,
       fetchTxt('/eclipses?' + eclQ),
       relPromise
     ]);
@@ -375,21 +412,27 @@ async function runAll() {
     var sectEl = nDoc.querySelector('sect');
     var lpEl = nDoc.querySelector('lunar_phase');
     var nRows = Array.from(nDoc.querySelectorAll('planets > point, axes > point')).map(function(pt) {
+      var name = pt.getAttribute('name');
       var spd = pt.getAttribute('speed');
       var spdS = spd ? spd + (pt.getAttribute('speed_type') === 'rotation' ? ' (rot)' : '') : '-';
       var dig = pt.getAttribute('dignity');
+      var avS = pt.getAttribute('avelar_score') || pt.getAttribute('dignity_score');
+      var digS = dig ? dig + ' (' + pt.getAttribute('dignity_score') + '/av:' + avS + ')' : '-';
+      var perS = dig ? (pt.getAttribute('is_peregrine') === 'true' ? 'yes' : '') : '-';
+      var chS = dig ? (pt.getAttribute('is_chariot') === 'true' ? 'yes' : '') : '-';
+      var solP = pt.getAttribute('solar_phase');
+      var solS = name === 'Sun' ? 'self' : (solP ? solP + ' (' + pt.getAttribute('solar_dist_deg') + '°, ' + pt.getAttribute('solar_orientation') + ')' : '-');
       return [
-        pt.getAttribute('name'), pt.getAttribute('sign'), pt.getAttribute('position') + '°', pt.getAttribute('abs_pos') + '°',
+        name, pt.getAttribute('sign'), pt.getAttribute('position') + '°', pt.getAttribute('abs_pos') + '°',
         pt.getAttribute('motion') === 'retrograde' ? 'R' : 'D', spdS, pt.getAttribute('declination') || '-',
         pt.getAttribute('natal_placidus_house'), pt.getAttribute('natal_whole_sign_house'), pt.getAttribute('natal_porphyry_house'),
-        dig ? dig + ' (' + pt.getAttribute('dignity_score') + ')' : '-',
-        pt.getAttribute('term_lord') || '-', pt.getAttribute('face_lord') || '-',
+        digS, perS, chS, solS, pt.getAttribute('term_lord') || '-', pt.getAttribute('face_lord') || '-',
         pt.getAttribute('in_sect') || '-', pt.getAttribute('hayz') || '-'
       ];
     });
     document.getElementById('pane-natal').innerHTML =
       '<p><span class="badge">Sekta: ' + esc(sectEl ? sectEl.textContent : '-') + '</span> <span class="badge">Faza: ' + esc(lpEl ? lpEl.getAttribute('name') : '-') + '</span></p>' +
-      makeTable(['Punkt','Znak','Stopień','Abs','Ruch','Prędkość','Dekl.','P','WS','O','Godność','Term','Twarz','In Sect','Hayz'], nRows);
+      makeTable(['Punkt','Znak','Stopień','Abs','Ruch','Prędkość','Dekl.','P','WS','O','Godność (6P/Av)','Peregryna','Rydwan','Faza Słońca','Term','Twarz','In Sect','Hayz'], nRows);
 
     var hSystems = {};
     nDoc.querySelectorAll('house_systems > system').forEach(function(s) {
@@ -446,26 +489,15 @@ async function runAll() {
       makeTable(['Tranzyt','Aspekt','Natal','Orb','Ruch','Oś'], taRows) +
       '<h3>Kulminacje (' + esc(document.getElementById('tr_start').value) + ' .. ' + esc(document.getElementById('tr_end').value) + ')</h3><pre>' + esc(res[2]) + '</pre>';
 
-    var rDoc = dp.parseFromString(res[4], 'text/xml');
-    var rSubj = rDoc.querySelector('return_subject, second_subject');
-    var rBd = rSubj ? rSubj.querySelector('birth_data') : null;
-    var rDt = rBd ? rBd.getAttribute('date') : '-';
-    var rRows = rSubj ? Array.from(rSubj.querySelectorAll('planets > point, axes > point')).map(function(pt) {
-      return [
-        pt.getAttribute('name'), pt.getAttribute('sign'), pt.getAttribute('position') + '°', pt.getAttribute('abs_pos') + '°',
-        pt.getAttribute('return_chart_house') || '-', pt.getAttribute('natal_placidus_house'), pt.getAttribute('natal_whole_sign_house'), pt.getAttribute('natal_porphyry_house')
-      ];
-    }) : [];
-    var raRows = parseAspects(rDoc);
-    document.getElementById('pane-return').innerHTML =
-      '<h3>' + esc(p.rtype) + ' Return (' + esc(rDt) + ')</h3>' +
-      makeTable(['Punkt','Znak','Stopień','Abs','Ret H','Nat P','Nat WS','Nat O'], rRows) +
-      '<h3>Aspekty Return -> Natal</h3>' +
-      makeTable(['Zwrot','Aspekt','Natal','Orb','Ruch','Oś'], raRows) +
-      '<h3>Zaćmienia</h3><pre>' + esc(res[5]) + '</pre>';
+    var retHtml = '';
+    if (res[4]) retHtml += renderReturnBlock('Solar', res[4]);
+    if (res[5]) retHtml += renderReturnBlock('Lunar', res[5]);
+    if (!res[4] && !res[5]) retHtml += '<p style="color:var(--muted)">Nie zaznaczono Solar ani Lunar Return.</p>';
+    retHtml += '<h3>Zaćmienia</h3><pre>' + esc(res[6]) + '</pre>';
+    document.getElementById('pane-return').innerHTML = retHtml;
 
-    document.getElementById('pane-rel').innerHTML = res[6]
-      ? '<pre>' + esc(res[6]) + '</pre>'
+    document.getElementById('pane-rel').innerHTML = res[7]
+      ? '<pre>' + esc(res[7]) + '</pre>'
       : '<p style="color:var(--muted)">Uzupełnij dane Osoby B powyżej, aby policzyć Synastrię, Kompozyt i Davisona.</p>';
 
     setStatus('Gotowe');
@@ -478,9 +510,17 @@ async function runAll() {
 
 function buildReportUrl() {
   var p = buildParams();
+  var rtypeVal = 'Solar';
+  var secs = ['natal','houses','lots','aspects','timing','transit','transit_range','eclipses','relationship'];
+  if (p.retSolar && p.retLunar) { rtypeVal = 'both'; secs.push('return'); }
+  else if (p.retSolar) { rtypeVal = 'Solar'; secs.push('return'); }
+  else if (p.retLunar) { rtypeVal = 'Lunar'; secs.push('return'); }
+
   var q = Object.assign({}, p.base, {
     target_date: p.td, target_time: p.tt, sy: p.sy, sm: p.sm, sd: p.sd, ey: p.ey, em: p.em, ed: p.ed,
-    ry: p.ry, rm: p.rm, rd: p.rd, rtype: p.rtype, hsys: p.hsys, eclipse_year: p.ecl_year, orb: p.ecl_orb, sections: 'all'
+    ry: p.retSolar ? p.ry : p.lry, rm: p.retSolar ? p.rm : p.lrm, rd: p.retSolar ? p.rd : p.lrd,
+    lry: p.lry, lrm: p.lrm, lrd: p.lrd, rtype: rtypeVal, hsys: p.hsys,
+    eclipse_year: p.ecl_year, orb: p.ecl_orb, sections: secs.join(',')
   });
   var b2d = document.getElementById('b_date2').value;
   var b2t = document.getElementById('b_time2').value;
@@ -519,7 +559,7 @@ async function copyActivePane() {
   var active = document.querySelector('.pane.active');
   if (!active) return;
   var out = [];
-  active.querySelectorAll('h3, p').forEach(function(el){ out.push(el.textContent.trim()); });
+  active.querySelectorAll('h3, h4, p').forEach(function(el){ out.push(el.textContent.trim()); });
   active.querySelectorAll('table').forEach(function(tbl){
     var rows = Array.from(tbl.querySelectorAll('tr')).map(function(tr){
       return Array.from(tr.children).map(function(td){ return td.textContent.trim(); });
