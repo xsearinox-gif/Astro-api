@@ -314,16 +314,9 @@ def should_keep_aspect(p1: str, p2: str, node: str = "true", axis_aspects: str =
     return should_keep_point_in_tree(c1, node=node, south_nodes=south_nodes, lilith=lilith) and should_keep_point_in_tree(c2, node=node, south_nodes=south_nodes, lilith=lilith)
 
 
-def is_dropped_transit_aspect(c1: str, c2: str, o1: str = "", o2: str = "", is_transit: bool = False) -> bool:
-    if not is_transit:
-        return False
-    if o1 == "Transit" and c1 in TRANSIT_DROP_NAMES:
-        return True
-    if o2 == "Transit" and c2 in TRANSIT_DROP_NAMES:
-        return True
-    if not o1 and not o2 and c2 in TRANSIT_DROP_NAMES:
-        return True
-    return False
+def is_dropped_transit_aspect(c1: str, is_transit: bool = False) -> bool:
+    # After normalization c1 is ALWAYS the transiting point and c2 is ALWAYS the natal target
+    return is_transit and (c1 in TRANSIT_DROP_NAMES)
 
 
 def eval_classical_dignity(planet: str, abs_pos: float, is_diurnal: bool, sun_pos: float, asc_pos: float) -> dict:
@@ -667,7 +660,8 @@ def enrich_house_overlay(
 
 def filter_xml_aspects(
     root: ET.Element, node: str = "true", axis_aspects: str = "primary",
-    south_nodes: bool = False, lilith: str = "true", is_transit: bool = False,
+    south_nodes: bool = False, lilith: str = "true",
+    is_transit: bool = False, is_return: bool = False,
 ):
     containers, seen_ids = [], set()
     for el in root.iter():
@@ -678,24 +672,28 @@ def filter_xml_aspects(
 
     for asp_el in containers:
         kept = []
-for a in list(asp_el.findall("aspect")):
+        for a in list(asp_el.findall("aspect")):
             raw_p1 = a.get("p1") or a.get("p1_name") or a.get("point_a") or a.get("first_point") or a.get("point1") or ""
             raw_p2 = a.get("p2") or a.get("p2_name") or a.get("point_b") or a.get("second_point") or a.get("point2") or ""
             o1, o2 = (a.get("p1_owner") or "").strip(), (a.get("p2_owner") or "").strip()
             p1, p2 = canon_point_name(raw_p1), canon_point_name(raw_p2)
 
-            # POPRAWKA: w XML-u tranzytu p1 staje się ZAWSZE planetą tranzytującą:
             if is_transit:
-                p1, p2 = p2, p1
+                if o1 == "Natal" or o2 == "Transit" or (not o1 and not o2):
+                    p1, p2 = p2, p1
                 o1, o2 = "Transit", "Natal"
+            elif is_return:
+                if o1 == "Natal" or o2 == "Return" or (not o1 and not o2):
+                    p1, p2 = p2, p1
+                o1, o2 = "Return", "Natal"
 
-            if is_dropped_transit_aspect(p1, p2, o1, o2, is_transit=is_transit):
+            if is_dropped_transit_aspect(p1, is_transit=is_transit):
                 asp_el.remove(a)
                 continue
             if should_keep_aspect(p1, p2, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith):
                 a.set("p1", p1); a.set("p2", p2)
                 a.set("p1_name", p1); a.set("p2_name", p2)
-                if is_transit:
+                if is_transit or is_return:
                     a.set("p1_owner", o1); a.set("p2_owner", o2)
                 if p1 in AXIS_NAMES or p2 in AXIS_NAMES:
                     a.set("axis", "true")
@@ -723,6 +721,7 @@ def enrich_xml(
             )
 
     is_transit_dual = len(subjects_with_meta) == 2 and subjects_with_meta[1].get("role") == "transit"
+    is_return_dual = len(subjects_with_meta) == 2 and subjects_with_meta[1].get("role") == "return"
     if len(subjects_with_meta) == 2:
         m1, m2 = subjects_with_meta[0], subjects_with_meta[1]
         enrich_house_overlay(
@@ -731,7 +730,10 @@ def enrich_xml(
         )
 
     if root.tag != "chart":
-        filter_xml_aspects(root, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith, is_transit=is_transit_dual)
+        filter_xml_aspects(
+            root, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes,
+            lilith=lilith, is_transit=is_transit_dual, is_return=is_return_dual,
+        )
         if effective_aspect_points is not None:
             for ap_el in root.iter("active_points"):
                 ap_el.text = ", ".join(effective_aspect_points)
@@ -753,14 +755,11 @@ def extract_aspect_tuple(a) -> tuple[str, str, str, float, str]:
 def format_any_aspects(
     aspects, title: str = "ASPECTS", node: str = "true", axis_aspects: str = "primary",
     south_nodes: bool = False, lilith: str = "true", overlap_keys: Optional[set[tuple[str, str, str]]] = None,
-    is_transit: bool = False,
 ) -> str:
     lines = [f"=== {title} ==="]
     count = 0
     for a in aspects or []:
         p1, p2, asp, orb, mv = extract_aspect_tuple(a)
-        if is_transit:
-            p1, p2 = p2, p1
         if not should_keep_aspect(p1, p2, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith):
             continue
         c1, c2 = canon_point_name(p1), canon_point_name(p2)
@@ -772,6 +771,7 @@ def format_any_aspects(
     if count == 0:
         lines.append("None")
     return "\n".join(lines)
+
 
 def is_peak_sign(sign: str, fortune_sign: str) -> bool:
     return (SIGNS.index(sign) - SIGNS.index(fortune_sign)) % 12 in ANGULAR_OFFSETS
@@ -840,7 +840,7 @@ def zr_valens_360(start_sign: str, lot_deg: float, birth_dt: datetime, target_dt
 
     l1_out = l1s if l1_limit <= 0 else l1s[:l1_limit]
     return "\n".join([
-        f"Start: {SIGN_FULL[start_sign]} {lot_deg % 30.0:.2f}° (abs {lot_deg:.2f}°) | Fortune sign={SIGN_FULL[fortune_sign]} | target={target_dt.strftime('%Y-%m-%d %H:%M')} | convention=360-day year, Cap=27y, LB after 211 units (once per level)",
+        f"Start: {SIGN_FULL[start_sign]} {lot_deg % 30.0:.2f}° (abs {lot_deg:.2f}°) | Fortune sign={SIGN_FULL[fortune_sign]} | target={target_dt.strftime('%Y-%m-%d %H:%M')} | convention=360-day year, Cap=27y, LB after 211 units (once per level), calendar offset from 00:00 birth date (not UTC)",
         "Active chain: " + " -> ".join(f"L{p['level']} {fmt_zr_period(p['sign'], p['years'], p['start'], p['end'], fortune_sign, p['is_lb'])}" for p in (a1, a2, a3, a4)),
         "L1 periods: " + ", ".join(fmt_zr_period(x["sign"], x["years"], x["start"], x["end"], fortune_sign, x["is_lb"]) for x in l1_out),
         "L2 in active L1: " + ", ".join(fmt_zr_period(x["sign"], None, x["start"], x["end"], fortune_sign, x["is_lb"]) for x in l2s),
@@ -960,7 +960,11 @@ def md_table(headers: list[str], rows: list[list[str]]) -> str:
     return "\n".join(out)
 
 
-def md_subject_points_rows(subj, pts: list[str], plac_cusps: list[float], include_dignities: bool = True, overlay_subj=None, overlay_plac: Optional[list[float]] = None, own_hsys: str = "P") -> list[list[str]]:
+def md_subject_points_rows(
+    subj, pts: list[str], plac_cusps: list[float], include_dignities: bool = True,
+    overlay_subj=None, overlay_plac: Optional[list[float]] = None, own_hsys: str = "P",
+    include_own_h: bool = True,
+) -> list[list[str]]:
     is_day = bool(getattr(subj, "is_diurnal", True))
     asc, mc, sun_pos = subj.ascendant.abs_pos, subj.medium_coeli.abs_pos, subj.sun.abs_pos
     por_cusps = porphyry_cusps(asc, mc)
@@ -984,8 +988,11 @@ def md_subject_points_rows(subj, pts: list[str], plac_cusps: list[float], includ
         np_h, nws_h, npor_h = house_for_deg(abs_p, ov_plac), whole_sign_house(abs_p, ov_asc), house_for_deg(abs_p, ov_por)
 
         if overlay_subj is not None:
-            own_h = own_house_for_subject(abs_p, subj, own_cusps, own_hsys)
-            rows.append([pname, sgn, f"{pos:.2f}°", f"{abs_p:.2f}°", retro, spd_s, dec_s, str(own_h), str(np_h), str(nws_h), str(npor_h)])
+            base_row = [pname, sgn, f"{pos:.2f}°", f"{abs_p:.2f}°", retro, spd_s, dec_s]
+            if include_own_h:
+                base_row.append(str(own_house_for_subject(abs_p, subj, own_cusps, own_hsys)))
+            base_row.extend([str(np_h), str(nws_h), str(npor_h)])
+            rows.append(base_row)
         elif include_dignities:
             idx, s_short, deg_in = sign_and_deg(abs_p)
             term, face = get_egyptian_term_lord(s_short, deg_in), get_face_lord(idx, deg_in)
@@ -1006,19 +1013,20 @@ def md_subject_points_rows(subj, pts: list[str], plac_cusps: list[float], includ
 
 def md_aspect_rows(
     aspects, node: str = "true", axis_aspects: str = "primary", south_nodes: bool = False,
-    lilith: str = "true", overlap_keys: Optional[set[tuple[str, str, str]]] = None, is_transit: bool = False,
+    lilith: str = "true", overlap_keys: Optional[set[tuple[str, str, str]]] = None,
+    is_transit: bool = False, second_first: bool = False,
 ) -> list[list[str]]:
     items = []
     for a in aspects or []:
         p1, p2, asp, orb, mv = extract_aspect_tuple(a)
-        o1, o2 = getattr(a, "p1_owner", ""), getattr(a, "p2_owner", "")
+        o1 = str(getattr(a, "p1_owner", "") or "").strip()
+        o2 = str(getattr(a, "p2_owner", "") or "").strip()
         c1, c2 = canon_point_name(p1), canon_point_name(p2)
 
-        # POPRAWKA: W Kerykeion c1 to natal, c2 to tranzyt. Odwracamy, by Tranzyt był ZAWSZE w 1. kolumnie:
-        if is_transit:
+        if (is_transit or second_first) and (o1 == "Natal" or o2 in ("Transit", "Return") or (not o1 and not o2)):
             c1, c2 = c2, c1
 
-        if is_dropped_transit_aspect(c1, c2, o1, o2, is_transit=is_transit):
+        if is_dropped_transit_aspect(c1, is_transit=is_transit):
             continue
         if not should_keep_aspect(c1, c2, node=node, axis_aspects=axis_aspects, south_nodes=south_nodes, lilith=lilith):
             continue
@@ -1092,7 +1100,7 @@ def transit_range(y: int, m: int, d: int, h: int, mn: int, lat: float, lng: floa
     natal_s = make_subj("Natal", y, m, d, h, mn, lat, lng, tz, active_points=subj_pts)
     ephem = EphemerisDataFactory(start_datetime=start_dt, end_datetime=end_dt, step_type=("hours" if span_days <= 45 else "days"), step=(6 if span_days <= 45 else 1), lat=lat, lng=lng, tz_str=tz, active_points=asp_pts)
     res = TransitsTimeRangeFactory(natal_s, ephem.get_ephemeris_data_as_astrological_subjects(), active_points=asp_pts, active_aspects=TRANSIT_ASPECTS).get_transit_events(refine_exact_moments=True)
-    lines = [f"=== EXACT TRANSIT EVENTS ({sy:04d}-{sm:02d}-{sd:02d} .. {ey:04d}-{em:02d}-{ed:02d}, tz={tz}, node={node_c}, axis_aspects={axis_c}) ==="]
+    lines = [f"=== EXACT TRANSIT EVENTS (p1=Transit -> p2=Natal; e.g. 'Moon conjunction Sun' = transiting Moon to natal Sun, NOT New Moon | {sy:04d}-{sm:02d}-{sd:02d} .. {ey:04d}-{em:02d}-{ed:02d}, tz={tz}, node={node_c}, axis_aspects={axis_c}) ==="]
     for ev in res.events:
         c1, c2 = canon_point_name(ev.p1_name), canon_point_name(ev.p2_name)
         if c1 in TRANSIT_DROP_NAMES:
@@ -1392,8 +1400,11 @@ def markdown_report(
         try:
             trans_s = make_subj("Transit", t_dt.year, t_dt.month, t_dt.day, t_dt.hour, t_dt.minute, lat, lng, tz, city_c, nation_c, hsys_c, subj_pts)
             cusps_t = [getattr(trans_s, a).abs_pos for a in HOUSE_ATTRS]
-            out.append(f"\n## 6. Tranzyty na {t_dt.strftime('%Y-%m-%d %H:%M')} (hsys={hsys_c})\n")
-            out.append(md_table(["Punkt tranzyt.", "Znak", "Stopień", "Abs", "Ruch", "Prędkość/d", "Dekl.", f"Tran H ({hsys_c})", "Nat P", "Nat WS", "Nat O"], md_subject_points_rows(trans_s, transit_pts, cusps_t, False, natal_s, plac_n, hsys_c)))
+            out.append(f"\n## 6. Tranzyty na {t_dt.strftime('%Y-%m-%d %H:%M')}\n")
+            out.append(md_table(
+                ["Punkt tranzyt.", "Znak", "Stopień", "Abs", "Ruch", "Prędkość/d", "Dekl.", "Nat P", "Nat WS", "Nat O"],
+                md_subject_points_rows(trans_s, transit_pts, cusps_t, False, natal_s, plac_n, hsys_c, include_own_h=False),
+            ))
             out.append("\n**Aspekty Tranzyt -> Natal:**\n" + md_table(["Tranzyt", "Aspekt", "Natal", "Orb", "Ruch", "Oś"], md_aspect_rows(ChartDataFactory.create_transit_chart_data(natal_s, trans_s, active_points=asp_pts, active_aspects=TRANSIT_ASPECTS).aspects, node_c, axis_c, south_nodes, lilith_c, is_transit=True)))
         except Exception as e:
             out.append(f"\n## 6. Tranzyty\n[ERROR: {e}]")
@@ -1407,7 +1418,7 @@ def markdown_report(
                 ephem = EphemerisDataFactory(start_datetime=s_dt, end_datetime=e_dt, step_type=("hours" if span <= 45 else "days"), step=(6 if span <= 45 else 1), lat=lat, lng=lng, tz_str=tz, active_points=asp_pts)
                 tr_res = TransitsTimeRangeFactory(natal_s, ephem.get_ephemeris_data_as_astrological_subjects(), active_points=asp_pts, active_aspects=TRANSIT_ASPECTS).get_transit_events(refine_exact_moments=True)
                 tr_rows = [[canon_point_name(ev.p1_name), ev.aspect, canon_point_name(ev.p2_name), str(ev.exact_moment), f"{ev.min_orb:.3f}°", f"{ev.applying_start} .. {ev.separating_end}", "yes" if (canon_point_name(ev.p1_name) in AXIS_NAMES or canon_point_name(ev.p2_name) in AXIS_NAMES) else ""] for ev in tr_res.events if canon_point_name(ev.p1_name) not in TRANSIT_DROP_NAMES and should_keep_aspect(ev.p1_name, ev.p2_name, node_c, axis_c, south_nodes, lilith_c)]
-                out.append(f"\n## 7. Kulminacje Tranzytów ({s_dt.strftime('%Y-%m-%d')} .. {e_dt.strftime('%Y-%m-%d')})\n" + md_table(["Tranzyt", "Aspekt", "Natal", "Ścisły moment", "Min orb", "Okno", "Oś"], tr_rows))
+                out.append(f"\n## 7. Kulminacje Tranzytów (p1=Tranzyt -> p2=Natal; np. 'Moon conjunction Sun' = tranzyt Księżyca do natalnego Słońca | {s_dt.strftime('%Y-%m-%d')} .. {e_dt.strftime('%Y-%m-%d')})\n" + md_table(["Tranzyt", "Aspekt", "Natal", "Ścisły moment", "Min orb", "Okno", "Oś"], tr_rows))
         except Exception as e:
             out.append(f"\n## 7. Kulminacje Tranzytów\n[ERROR: {e}]")
 
@@ -1441,7 +1452,7 @@ def markdown_report(
                 ret_dt_str = getattr(ret_s, "iso_formatted_local_datetime", None) or f"{ry_u:04d}-{rm_u:02d}-{rd_u:02d}+"
                 out.append(f"### {rt} Return ({ret_dt_str}, hsys={hsys_c})\n")
                 out.append(md_table(["Punkt", "Znak", "Stopień", "Abs", "Ruch", "Prędkość/d", "Dekl.", f"Ret H ({hsys_c})", "Nat P", "Nat WS", "Nat O"], md_subject_points_rows(ret_s, subj_pts, cusps_r, False, natal_s, plac_n, hsys_c)))
-                out.append(f"\n**Aspekty {rt} Return -> Natal:**\n" + md_table(["Zwrot", "Aspekt", "Natal", "Orb", "Ruch", "Oś"], md_aspect_rows(ChartDataFactory.create_return_chart_data(natal_subject=natal_s, return_subject=ret_s, include_house_comparison=True, active_points=asp_pts, active_aspects=REL_ASPECTS).aspects, node_c, axis_c, south_nodes, lilith_c)))
+                out.append(f"\n**Aspekty {rt} Return -> Natal:**\n" + md_table(["Zwrot", "Aspekt", "Natal", "Orb", "Ruch", "Oś"], md_aspect_rows(ChartDataFactory.create_return_chart_data(natal_subject=natal_s, return_subject=ret_s, include_house_comparison=True, active_points=asp_pts, active_aspects=REL_ASPECTS).aspects, node_c, axis_c, south_nodes, lilith_c, second_first=True)))
         except Exception as e:
             out.append(f"\n## 8. Zwroty (Return)\n[ERROR: {e}]")
 
