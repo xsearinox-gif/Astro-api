@@ -2054,6 +2054,20 @@ def lilith_analysis(
         nat_rows.append([lv, str(obj.sign), f"{float(obj.position):.2f}°", f"{ap:.2f}°", "R" if getattr(obj, "retrograde", False) else "D", f"{float(getattr(obj, 'speed', 0.0) or 0.0):+.4f}", str(house_for_deg(ap, plac_n)), str(whole_sign_house(ap, natal_s.ascendant.abs_pos)), str(house_for_deg(ap, por_n)), str(house_for_deg(ap, alc_n)) if alc_n else "-"])
     out.append("\n## 1. Pozycje Natalne Lilith\n" + md_table(["Wariant", "Znak", "Stopień", "Abs", "Ruch", "Prędkość/d", "P", "WS", "O", "B"], nat_rows))
 
+t_obj, m_obj = getattr(natal_s, "true_lilith", None), getattr(natal_s, "mean_lilith", None)
+    if t_obj is not None and m_obj is not None:
+        tp, mp = float(t_obj.abs_pos), float(m_obj.abs_pos)
+        diff_tm = (tp - mp) % 360.0
+        st_c, en_c = (mp, tp) if diff_tm <= 180.0 else (tp, mp)
+        c_span = diff_tm if diff_tm <= 180.0 else (360.0 - diff_tm)
+        inside_pts = []
+        for pn in BASE_PLANETS + ["Chiron", "True_North_Lunar_Node", "Ascendant", "Medium_Coeli"]:
+            po = getattr(natal_s, pn.lower(), None)
+            if po is not None and 0.0 <= (float(po.abs_pos) - st_c) % 360.0 <= c_span:
+                inside_pts.append(f"{pn} ({po.sign} {float(po.position):.2f}°)")
+        cross_sign = "tak" if str(t_obj.sign) != str(m_obj.sign) else "nie"
+        out.append(f"\n- **Korytarz Black Moon (Hunter H-KOR):** {c_span:.2f}° ({m_obj.sign} {float(m_obj.position):.2f}° <-> {t_obj.sign} {float(t_obj.position):.2f}° | przekracza granicę znaku: {cross_sign}) | **Punkty wewnątrz korytarza:** {', '.join(inside_pts) or 'Brak'}")
+    
     step_h = 6 if span <= 120 else 12
     scan_pts = BASE_PLANETS + ["Chiron", "True_North_Lunar_Node", "Mean_North_Lunar_Node", "True_Lilith", "Mean_Lilith"]
     ephem = EphemerisDataFactory(start_datetime=s_dt, end_datetime=e_dt, step_type="hours", step=step_h, lat=lat, lng=lng, tz_str=tz, active_points=scan_pts)
