@@ -1121,7 +1121,7 @@ def eval_progressed_to_lilith(
     prog_now = sp_now.progressed_subject
     try:
     sp_next = SecondaryProgressionFactory.compute_full(natal_s, target_iso_utc_datetime=local_to_utc_iso(target_dt_naive + timedelta(days=30), tz_info))
-    prog_next = sp_next.progressed_subject if hasattr(sp_next, "progressed_subject") else sp_next
+ prog_next = sp_next.progressed_subject if hasattr(sp_next, "progressed_subject") else sp_next
     except Exception:
         prog_next = None
 
