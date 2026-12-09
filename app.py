@@ -2046,7 +2046,7 @@ def lilith_analysis(
 
     out = [f"# Analiza Black Moon Lilith ({y:04d}-{m:02d}-{d:02d} {h:02d}:{mn:02d} {tz})", f"- **Okno tranzytów/stacji:** {s_dt.strftime('%Y-%m-%d')} .. {e_dt.strftime('%Y-%m-%d')} | **Tryb:** lilith={lilith_c}, lilith_aspects={la_c}, include_quincunx={include_quincunx}"]
 
-nat_rows = []
+    nat_rows = []
     for lv in get_lilith_variants(lilith_c):
         obj = getattr(natal_s, lv.lower(), None)
         if obj is None:
@@ -2079,7 +2079,8 @@ nat_rows = []
 
     step_h = 6 if span <= 120 else 12
     scan_pts = BASE_PLANETS + ["Chiron", "True_North_Lunar_Node", "Mean_North_Lunar_Node", "True_Lilith", "Mean_Lilith"]
-    ephem = EphemerisDataFactory(start_datetime=s_dt, end_datetime=e_dt, step_type="hours", step=step_h, lat=lat, lng=lng, tz_str=tz, active_points=scan_pts)    ephem_subs = ephem.get_ephemeris_data_as_astrological_subjects()
+    ephem = EphemerisDataFactory(start_datetime=s_dt, end_datetime=e_dt, step_type="hours", step=step_h, lat=lat, lng=lng, tz_str=tz, active_points=scan_pts)    
+    ephem_subs = ephem.get_ephemeris_data_as_astrological_subjects()
 
     st_data = find_lilith_stations_in_subs(ephem_subs, lat, lng, tz, tz_info)
     out.append("\n## 2. Stacje i Retrogradacje True_Lilith\n" + md_table(["Wariant", "Typ stacji", f"Data ({tz})", "Znak", "Stopień", "Abs"], [[x["variant"], x["kind"], x["dt"], x["sign"], x["pos"], x["abs"]] for x in st_data["stations"]]))
